@@ -137,8 +137,9 @@ second. An input that is not connected follows its neighbour. This cost twenty m
 ## The transmitter (milestone 3) — tried on one unit, on one evening
 
 > **This part makes the ESP32 transmit to the fan coil's main board.** It was done once, on 1 December 2026, on
-> the one unit this project has. The board accepted two keys (fan night, fan auto), ten times out of ten.
-> Nothing else has been sent, nothing has run for longer than an evening, and no second unit has been tried.
+> the one unit this project has. The board accepted seven of its eight keys from it, and a thermostat entity
+> drove the unit for the rest of the evening ([PROTOCOL.md](PROTOCOL.md) §14–15). The mode key has never been
+> sent, nothing has run for longer than an evening, and no second unit has been tried.
 > The disclaimer applies in full.
 
 **The display is unplugged.** Its plug is pulled from the COMM cable (mains off first) and the tap stays on

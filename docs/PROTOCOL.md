@@ -2,8 +2,9 @@
 
 State: 1 December 2026 (milestone 3). Everything below comes from **one** fan coil (board
 `INN-FR-B20 · N276620D`, control E4T643, display `INN-FR-DU4-A`). Sections 1–12 come from listening only, with
-the display connected. Section 13 is the line with the display unplugged, and section 14 is the first time
-anything was transmitted: on 1 December the board accepted two keys sent by an ESP32.
+the display connected. Section 13 is the line with the display unplugged, section 14 is the first time
+anything was transmitted — on 1 December the board accepted two keys sent by an ESP32 — and section 15 is the
+rest of that evening: seven of the eight keys, and a thermostat that sets the temperature one step at a time.
 
 Each claim carries its evidence:
 
@@ -413,6 +414,9 @@ and 43 µs with the display off. Only the big jump (burst rate and total activit
   on/off tail in every frame while the display is dark.
 - For the first 0.47 s after switching off (15 frames) the long burst is different,
   `L5 H1 L3 H1 L2 H2 L1 H3 L2 H2 L3 H2`. Not decoded.
+- **Without the display** (1 December) the unit-off frame is the same without the display's part: the short
+  burst `L1 H1 L1 H1 L1 H1 L2` and a long burst `L7 H2 L3 H2 L1 H3 L2`, no tail. The firmware's rule for it, written
+  before any such frame had been seen, recognised it on the unit. See §15 for what this means for a transmitter.
 - At switch-on, 13 frames (0.48 s) carry an image the parser rejects (54 ticks of data instead of 57):
   `L2 H1 L1 H1 L1 H1 L1 H1 L4 H1 L2 H1 L1 H1 L1 H2 L4 H1 L1 H1 L2 H1 L2 H8 L7 H1 L1 H1 L3 H3 L7 H3 L7`.
   It is not the known digits. What the display shows in that half second was not noted **[unknown]**.
@@ -540,10 +544,10 @@ night and fan auto, both accepted. (Captured, but not included here.)
 - **The lesson:** "our receiver reads it back correctly" is not evidence that the board accepts it. The only
   valid check is a change in the board's own 56 bits.
 
-### What has NOT been tried
+### What had NOT been tried at that point
 
-- The other six keys: fan low, fan high, `+`, `−`, mode, on/off. The setpoint has never been changed from the ESP32.
-- Keys that must be held (mode 1.56 s and 10 s, on/off 1.55 s). The transmitter can hold a tail for up to 400 frames.
+- The other six keys. (Five of them followed the same evening — §15. The mode key has still never been sent.)
+- Keys that must be held. (On/off followed — §15. The mode key's 1.56 s and 10 s holds have not.)
 - Any tail position other than 910 and 915 µs, any hold after the key other than 400 µs.
 - The display and the ESP32 on the line together. With the display connected this transmitter cannot add a
   key: a key is an extra *high* tick inside the tail, and a transistor can only pull low.
@@ -554,4 +558,93 @@ night and fan auto, both accepted. (Captured, but not included here.)
 During that evening the white wire lost contact for some minutes, and the owner pressed a "send" button in
 Home Assistant while it was dead. The transmitter kept the key pending and sent it when the frames returned,
 about a minute later. The firmware in this repository now cancels a key that could not be sent within its own
-length plus 1.5 s. That change was compiled and checked on a PC only; the unit still runs the build without it.
+length plus 1.5 s. The unit has run that build since later the same evening; the case itself (a dead line with a
+key pending) has not happened again, so the cancellation has not been seen to fire on the unit.
+
+## 15. The other keys, and a thermostat (1 December 2026, late evening)
+
+Still with the display unplugged. Captures: `2026-12-01_thermostat_1.log.gz` (23:28–23:38),
+`2026-12-01_thermostat_2.log.gz`, `2026-12-01_no_display_unit_off.log.gz`; `python3 tools/tx_timeline.py` prints
+every key press in them with what the board did. Where a row says "history" it comes from the entity history in
+Home Assistant at 1 s resolution, not from a raw capture.
+
+### Which keys the board has accepted from the ESP32
+
+| key | accepted | evidence |
+|---|---|---|
+| fan auto, fan night | yes | §14 |
+| fan high | yes | history 22:51; capture 23:43:27 — it changes 4 frames **after** the key is released, as with the real display |
+| fan low | yes | capture 23:43:23 — also 4 frames after release |
+| `+`, `−` | yes | history 22:57–23:02; captures 23:30–23:43 |
+| on/off, switching **off** | yes | history 23:07; captures 23:35:35 and 23:43:02 — acts in frame 51–53 of the hold (1.6 s) |
+| on/off, switching **on** | yes | captures 23:28:47 and 23:43:04 |
+| mode (heat/cool) | **never sent** | |
+
+Bit 29 went back to 0 at the first setpoint change sent by the ESP32 (history 22:58:19) — the same rule as with
+the real panel (§12), a seventh time.
+
+### Three things the board does that a transmitter has to know
+
+**1. A held `+` or `−` repeats.** A press of 16 frames (0.5 s) moved the setpoint by 3: 20 → 23, 23 → 26, 26 → 23,
+23 → 26, 26 → 23 (five presses, history; two more presses a second apart gave 4 steps between them). And the first
+press while the display shows room temperature only makes it show the setpoint: it changes nothing, however long
+it lasts (2 presses of 16 frames, history; the display switches in frame 3–6 of the press, captures).
+
+**2. Without an idle tail the board does not see the key being released.** `thermostat_1`, 23:29:41 onwards:
+
+| what was sent | tail in the 8-frame gaps | the board |
+|---|---|---|
+| `+` 4 frames, then three `+` of 20 frames | none | showed the setpoint in frame 4, then **no reaction** to the three presses |
+| `+` 6 frames, then `+` 9 frames | idle | showed the setpoint, then 23 → 24 in frame 9 |
+| three `+`: 10, 4, 4 frames | idle | 24 → 25 → 26 → 27, one step each |
+| four `−`: 9, 4, 10, 6 frames | idle | 27 → 26 → 25 → 24 → 23 |
+
+With an idle tail between presses, **16 presses made 16 single steps** over the evening, never two; the step
+lands in frame 4 or in frame 8–10 of the press. Several seconds with no tail at all also count as a release: the
+presses made by hand from Home Assistant, seconds apart, each acted. How much silence is enough was not measured.
+So "no tail" does not mean "no key" to the board; it seems to mean "no news".
+
+**3. While the unit is off the frame is different, and comes in two pieces.**
+`2026-12-01_no_display_unit_off.log.gz`, 259 bursts: a short burst `L1 H1 L1 H1 L1 H1 L2` and, 31 ticks later, a
+long one `L7 H2 L3 H2 L1 H3 L2` with no tail — the frame of §11 without the display's part.
+
+- The fourth low of the sync lasts **two** ticks, so the last rising edge falls on the start of the data instead
+  of one tick before it. A transmitter that insists on `… L1 H1` never locks: the first build counted 157 failures
+  every 5 s and could not switch the unit back on.
+- The 31 ticks of high between the two bursts are longer than the receiver's 300 µs idle limit, so the receiver
+  has to re-arm in between. A transmitter that keeps the processor busy from the first edge to the tail makes it
+  miss the long burst: 47 frames out of 47. Sending the tail from a second interrupt, on the first falling edge
+  of the long burst (the start of bit 31, always 0), fixed it: 45 tails sent on a unit that was off, none
+  missed, and the receiver kept delivering frames throughout — the controller released the on/off key as soon
+  as the state changed. That the cause was the re-arming is **[inferred]** from the fix working, not shown directly.
+
+### The thermostat
+
+`esphome/fancoil_tx.yaml` now has a climate entity. Behind it a small controller (`esphome/fancoil_ctl.h`) presses
+keys in a closed loop: it watches every frame and releases the key in the frame in which the board reacts, sends
+the idle tail while it works, and holds on/off until the unit changes state.
+
+| command to the entity | what the board did | capture |
+|---|---|---|
+| heat, unit off | switched on | 23:28:47, 23:36:32, 23:43:04 |
+| off | switched off | 23:35:35, 23:43:02 |
+| off, then heat 0.9 s later | off, then on | 23:43:02–23:43:08 |
+| target 24 → 27 → 23 | 25, 26, 27, then 26, 25, 24, 23 | 23:30:44 |
+| target 24 → 26 → 24, 24 → 22 → 24 | one step at a time | 23:35:12, 23:43:36 |
+| fan quiet, low, high, auto | night, low, high, auto | 23:30:54, 23:43:22 |
+
+It took three builds, and each failure is in the captures:
+
+1. Setpoint with no idle tail between presses: nothing moved (point 2 above). The simulation the controller had
+   been tested against on a PC allowed that; it was the simulation that was wrong.
+2. Switching on from off: it worked, but the controller gave up after 1.5 s because it saw no frames (point 3).
+3. Off, then on two seconds later: the "on" was lost. The idle tail was still running on a unit that was off, the
+   controller was blind, and its timeout cancelled the new command along with everything else.
+
+### What has NOT been tried
+
+- The mode key, in either of its holds. The thermostat will send a 1.75 s hold if asked to go from heat to cool
+  or back; that code has never run against a board.
+- The limits of the setpoint. The entity offers 16–30 °C without knowing the unit's.
+- Hours of running, a restart of the ESP32 in the middle of a command, days without a display.
+- The display and the ESP32 on the line together — the actual goal.

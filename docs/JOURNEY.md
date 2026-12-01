@@ -202,8 +202,42 @@ that holds a key until the line comes back is not what anyone wants on a heating
 cancels a key that could not be sent within its own length plus 1.5 s (written after the fact; compiled, not yet
 run on the unit).
 
-What is **not** known is most of it: six of the eight keys, the setpoint, the keys that must be held, a
-second evening, a second unit. And the goal is not reached — with the display unplugged there is no panel.
+What was **not** known at that point was most of it: six of the eight keys, the setpoint, the keys that must
+be held.
+
+## 1 December, an hour later — a thermostat, in three failures
+
+The owner started pressing the new buttons in Home Assistant, and reported what the captures then confirmed:
+`+` worked, but in steps of three. A press of half a second is long enough for the board to repeat. And the
+on/off button had switched the unit off — after being pressed eight times in a row, which the board took for one
+long hold — and would not switch it back on.
+
+So the buttons became a small controller: watch every frame, hold the key, release it in the frame where the
+board reacts. One step per press, by construction. It was written with a simulated board to test against, and it
+passed everything.
+
+**Failure one.** On the unit the first request, "24", did nothing. The controller asked the display to show the
+setpoint, saw 23, pressed `+` for twenty frames, saw nothing change, tried twice more, and gave up. The captures
+showed why: between its presses there was no tail at all, and to the board no tail is not "key released", it is
+"no news". Three presses were one press. With an idle tail in the gaps the same request took two presses and a
+second. The simulation had allowed what the board does not; it was the simulation that was wrong, and it has
+since been taught to fail the same way.
+
+**Failure two.** Switching on from off worked — the first time the ESP32 had ever switched the unit on — but the
+controller reported "no frames are arriving" and stopped. While the unit is off the frame arrives in two pieces,
+and with the transmitter busy the receiver was losing the second one. The unit came on because 1.5 s of holding
+happened to be enough.
+
+**Failure three.** Off, then on two seconds later: the "on" vanished. The idle tail was still running on a unit
+that was off, so the controller was blind, and when its timeout fired it cancelled the new command together
+with the old state. The fix went to the cause — send the tail of an off-frame from a second interrupt, so the
+receiver keeps both pieces — and after it, off and on a second apart worked.
+
+By midnight the entity was setting the temperature a degree at a time, sixteen steps out of sixteen, and the
+owner had already used it from Home Assistant in between two of the tests.
+
+What is **not** known: the mode key, which has never been sent; a second evening; a second unit. And the goal
+is not reached — with the display unplugged there is no panel.
 
 ## What was overturned — so nobody looks for it again
 
@@ -230,6 +264,9 @@ second evening, a second unit. And the goal is not reached — with the display 
 | ~~the board may be making part of the tail~~ / ~~who drives the tail is unknown~~ | display unplugged: 4,694 frames, no tail in any |
 | ~~if our own receiver reads the tail back correctly, the tail is right~~ | 5 keys read back correctly and ignored by the board, with the tail 5 µs late |
 | ~~the new firmware (or the transistor, or the board) broke the reading after the flash~~ | a loose white wire; the input was following the yellow one |
+| ~~a key is released when its tail stops~~ | three presses with no tail between them counted as one; the board needs an idle tail (or seconds of silence) to see a release |
+| ~~one press of `+` is one degree~~ | half a second is three; the board repeats while the key is held |
+| ~~the sync is always `01010101`~~ | with the unit off its last tick is low: `L1 H1 L1 H1 L1 H1 L2` |
 
 ## How we work now
 
@@ -244,6 +281,9 @@ second evening, a second unit. And the goal is not reached — with the display 
 - **A check must test the thing itself.** Reading our own transmission back compared our transmitter with
   our receiver, not with the board. It passed every key the board ignored. The only check that counts is the
   board's own frames changing.
+- **A simulation knows only what you told it.** The controller passed a simulated board and failed on the real
+  one in its first minute, on exactly the assumption the simulation shared with it. Now every failure on the unit
+  goes into the simulation first, and has to fail there before it is fixed.
 - **A plan is not a record.** A drawing of what should be built is not evidence of what was built. This
   project's own hardware page described a divider that never existed, until the owner said "I do not have
   that resistor".

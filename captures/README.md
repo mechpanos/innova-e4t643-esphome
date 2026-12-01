@@ -92,21 +92,27 @@ on the ESP32 at the same time; these are the key touches it reported, with the o
 
 ## 4. The display unplugged, and the ESP32 transmitting (1 December 2026)
 
-Raw dumps of the white wire only. In all three the display's plug is pulled from the COMM cable.
+Raw dumps of the white wire only. In all of them the display's plug is pulled from the COMM cable.
 
 | file | when | what is on the line |
 |---|---|---|
 | `2026-12-01_no_display.log.gz` | 21:42:41–21:45:10 | the board alone. 4,694 frames, none with a tail. From 21:45:00 a separate short low pulse after almost every frame |
 | `2026-12-01_tx_idle_tail.log.gz` | 22:35:33–22:39:31, with a gap 22:36:48–22:37:42 | 22:35:33 nothing sent (baseline) · 22:36:05–22:36:20 the ESP32 sends the idle tail · 22:37:42 on, idle tail again · 22:37:50 one key, **fan night**, with the first timing settings: the board does not react |
 | `2026-12-01_tx_keys.log.gz` | 22:41:54–22:44:03 | ten key presses, fan night and fan auto, with two timing settings; idle tail around them until 22:43:43, none after. Eight are accepted, two are not. (The tool shows two of the presses in pieces, where a frame in the middle was not readable.) |
+| `2026-12-01_no_display_unit_off.log.gz` | 23:24:00–23:24:04 | the unit **off** (switched off with the on/off key a quarter of an hour earlier), display unplugged, nothing being sent: pairs of a short and a long burst |
+| `2026-12-01_thermostat_1.log.gz` | 23:28:50–23:38:03, with a gap 23:34:35–23:35:11 (reflash) | the first two tests of the thermostat: switching on from off; setpoint presses **without** an idle tail between them (no reaction) and **with** one (one step each); fan night and auto; switching off; switching on again. At 23:32:27 the owner changed the target from Home Assistant |
+| `2026-12-01_thermostat_2.log.gz` | 23:43:01–23:43:46 | off, on 0.9 s later, fan low / high / auto, setpoint 24 → 22 → 24 |
 
-What the ESP32 was told to send, and when, is in the table of docs/PROTOCOL.md §14. Nobody touched the unit:
-the keys were sent over the network, and "accepted" is read from the board's own frames in the same capture.
+What the ESP32 was told to send, and when, is in the tables of docs/PROTOCOL.md §14 and §15. Nobody touched the
+unit: the keys were sent over the network, and "accepted" is read from the board's own frames in the same capture.
 
 ```bash
 python3 tools/tx_timeline.py captures/2026-12-01_tx_keys.log.gz            # one line per key press: where the tail sat, whether the board reacted
 python3 tools/tx_timeline.py captures/2026-12-01_tx_idle_tail.log.gz --runs
-python3 tools/test_tx.py     captures/2026-12-01_no_display.log.gz         # the transmitter's tail laid over real frames without a tail, on a PC
+python3 tools/tx_timeline.py captures/2026-12-01_thermostat_1.log.gz       # setpoint steps without and with an idle tail; on/off
+python3 tools/tx_timeline.py captures/2026-12-01_thermostat_2.log.gz
+python3 tools/test_tx.py     captures/2026-12-01_no_display.log.gz captures/2026-12-01_no_display_unit_off.log.gz   # the transmitter's tail laid over real frames, on a PC
+python3 tools/test_ctl.py                                                  # the controller against a simulated board (no capture needed)
 ```
 
 ## What was done at the unit — the ground truth

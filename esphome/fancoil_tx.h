@@ -4,7 +4,9 @@
 // TESTED ON ONE UNIT, 1 Dec 2026 (docs/PROTOCOL.md section 14): the board accepted "fan night" and "fan auto" sent from
 // here, 10 times out of 10, when the tail falls at D + 910 us. With the tail at D + 915 us it accepted none (0 of 5),
 // although our own receiver read it back correctly. That is why the defaults are 905 / 112 / 1 and not 910 / 110 / 0.
-// The other six keys have not been sent yet.
+// Later the same evening it also accepted fan low, fan high, +, - and on/off (off AND on). Only "mode" has never been sent.
+// A press is normally not sent from here directly but through the controller (fancoil_ctl.h), which holds each key until
+// the board reacts.
 //
 // WHAT IT DOES
 //   Without the display, the board sends pre-pulse + sync + 56 bits and then the line stays high (PROTOCOL section 13).
@@ -132,6 +134,7 @@ static const uint32_t TX_BIT = 1UL << 25;
 struct State {
   // state
   volatile bool installed, enabled, idle_on, tables_ok;
+  bool idle_user, idle_ctl;             // who is asking for the idle tail: the Home Assistant switch, the controller
   volatile uint8_t key;
   volatile int32_t key_frames;
   volatile uint32_t key_deadline_ms;
@@ -141,8 +144,12 @@ struct State {
   uint32_t edge_cc[K_COUNT][MAX_EDGES];
   uint8_t edge_n[K_COUNT];
   // counters
-  volatile uint32_t entries, mid, skipped, late, bad_pre, bad_sync, pre0, pre2, pre3, sent_idle, sent_key;
+  volatile uint32_t entries, mid, skipped, late, bad_pre, bad_sync, pre0, pre2, pre3, off_sync, sent_idle, sent_key;
   volatile uint32_t last_edge_cc, last_low_us10, last_isr_us;
+  // unit off: the tail is sent from a SECOND entry of the interrupt, at the first falling edge of the long burst
+  volatile bool off_wait;
+  volatile uint32_t off_D, off_second, off_missed;
+  volatile uint8_t off_key;
 };
 inline State st{};
 inline Config cfg{};
@@ -168,12 +175,49 @@ static inline __attribute__((always_inline)) void wait_until(uint32_t t) {
   while ((int32_t) (cc() - t) < 0) {}
 }
 
+// Sends the tail of key k for a frame whose data start at D, and finishes the interrupt.
+static inline __attribute__((always_inline)) void send_tail_(State &s, uint32_t D, uint8_t k, uint32_t c0) {
+  const uint32_t *e = s.edge_cc[k];
+  const uint8_t n = s.edge_n[k];
+  for (uint8_t i = 0; i < n; i++) {
+    wait_until(D + e[i]);
+    pull((i & 1) == 0);                // even positions = pull, odd = release
+  }
+  pull(false);
+  if (k == K_IDLE) s.sent_idle++;
+  else { s.sent_key++; s.key_frames = s.key_frames - 1; }
+  REG_WRITE(GPIO_STATUS1_W1TC_REG, RX_BIT);   // the edges of this very frame have raised the flag again
+  const uint32_t c1 = cc();
+  s.last_edge_cc = c1;
+  s.last_isr_us = (c1 - c0) / s.mhz;
+}
+
 // The interrupt. It runs from RAM and calls nothing. On every way out GPIO25 is low.
 static void IRAM_ATTR isr(void *) {
   const uint32_t c0 = cc();
   State &s = st;
   s.entries++;
   const uint32_t mhz = s.mhz;
+
+  // UNIT OFF, second entry. The frame comes as two bursts with 31 ticks high between them (bits 0-30). If the interrupt
+  // held the core from the first burst to the tail, the receiver could not re-arm in time and lost the long burst
+  // (1 Dec 2026: 47 times out of 47). So the first entry only notes D, and the tail goes out from here, at the first
+  // falling edge of the long burst - the start of bit 31, which is always 0.
+  if (s.off_wait) {
+    const uint32_t dt = c0 - s.off_D, t31 = 31u * s.tick_cc;
+    if (dt + 10u * mhz < t31) { s.mid++; return; }                       // too early: not that edge yet
+    s.off_wait = false;
+    if (dt <= t31 + 40u * mhz) {
+      const uint8_t k2 = s.off_key;
+      s.last_edge_cc = c0;
+      if (k2 != K_IDLE && s.key_frames <= 0) { s.skipped++; return; }    // the key was released in the meantime
+      s.off_second++;
+      send_tail_(s, s.off_D, k2, c0);
+      return;
+    }
+    s.off_missed++;                                                       // too late: carry on as an ordinary edge
+  }
+
   const uint32_t gap = c0 - s.last_edge_cc;
   s.last_edge_cc = c0;
   if (gap < 2000u * mhz) { s.mid++; return; }                 // an edge in the middle of a frame, not its start
@@ -194,33 +238,34 @@ static void IRAM_ATTR isr(void *) {
   else if (low <= 52u * mhz) { edges = 8; if (low < 33u * mhz) s.pre2++; else s.pre3++; }
   else { s.bad_pre++; return; }
 
-  // 2) sync: edges one tick apart, each within 7 us of the previous one
+  // 2) sync: edges one tick apart, each within 7 us of the previous one.
+  //    WITH THE UNIT OFF the 4th low lasts TWO ticks (L1 H1 L1 H1 L1 H1 L2 instead of ... L1 H1): the last rising edge
+  //    comes one tick later and falls on the start of the data. Without this the transmitter never locked onto a unit
+  //    that was off and could not switch it on (1 Dec 2026: 157 sync failures every 5 s).
   const uint32_t tick = s.tick_cc, tol = 7u * mhz;
   uint32_t prev = t1;
-  bool lvl = true;
+  bool lvl = true, off_form = false;
   for (int i = 0; i < edges; i++) {
     uint32_t t;
     lvl = !lvl;
-    if (!wait_level(lvl, prev + tick + tol, t) || (t - prev) + tol < tick) { s.bad_sync++; return; }
+    const bool last = i == edges - 1;
+    if (!wait_level(lvl, prev + (last ? 2u * tick : tick) + tol, t) || (t - prev) + tol < tick) { s.bad_sync++; return; }
+    if (last) off_form = (t - prev) > tick + tick / 2u;
     prev = t;
   }
-  const uint32_t D = prev + tick;      // prev = the rising edge after the 4th low of the sync; the data start one tick later
+  // prev = the rising edge after the 4th low of the sync. Normally the data start one tick later; with the unit off, there.
+  const uint32_t D = off_form ? prev : prev + tick;
+  if (off_form) {
+    // unit off: leave now, so that the receiver catches the long burst; the tail is sent from the second entry
+    s.off_sync++;
+    s.off_D = D; s.off_key = k; s.off_wait = true;
+    REG_WRITE(GPIO_STATUS1_W1TC_REG, RX_BIT);
+    s.last_edge_cc = cc();
+    return;
+  }
 
   // 3) the tail
-  const uint32_t *e = s.edge_cc[k];
-  const uint8_t n = s.edge_n[k];
-  for (uint8_t i = 0; i < n; i++) {
-    wait_until(D + e[i]);
-    pull((i & 1) == 0);                // even positions = pull, odd = release
-  }
-  pull(false);
-  if (k == K_IDLE) s.sent_idle++;
-  else { s.sent_key++; s.key_frames = s.key_frames - 1; }
-
-  REG_WRITE(GPIO_STATUS1_W1TC_REG, RX_BIT);   // the edges of this very frame have raised the flag again
-  const uint32_t c1 = cc();
-  s.last_edge_cc = c1;
-  s.last_isr_us = (c1 - c0) / mhz;
+  send_tail_(s, D, k, c0);
 }
 
 // Rebuilds the tables from the settings. From the main loop, never from an interrupt.
@@ -286,7 +331,8 @@ inline bool setup() {
   return true;
 }
 
-inline void set_idle(bool on) { st.idle_on = on; update_(); }
+inline void set_idle(bool on) { st.idle_user = on; st.idle_on = st.idle_user || st.idle_ctl; update_(); }        // the Home Assistant switch
+inline void set_idle_ctl(bool on) { st.idle_ctl = on; st.idle_on = st.idle_user || st.idle_ctl; update_(); }     // the controller
 inline void send_key(uint8_t k, int frames) {
   if (k == K_IDLE || k >= K_COUNT) return;
   if (frames < 1) frames = 1;
@@ -299,6 +345,7 @@ inline void send_key(uint8_t k, int frames) {
 }
 inline void stop() {
   st.key_frames = 0;
+  st.idle_user = st.idle_ctl = false;
   st.idle_on = false;
   update_();
   ESP_LOGI("tx", "STOP");
@@ -326,9 +373,9 @@ inline bool status(char *out, size_t cap) {
                 (unsigned) (st.sent_idle - i0), (unsigned) (st.sent_key - k0), (unsigned) (fails - f0));
   if (changed)
     ESP_LOGI("tx", "sent idle %u, key %u; entries %u (inside a frame %u, nothing to do %u); late %u, pre-pulse %u, sync %u; "
-             "pre-pulse 0/2/3: %u/%u/%u; last low %u.%u us; interrupt %u us",
+             "pre-pulse 0/2/3: %u/%u/%u; on a unit that is off %u (tails %u, missed %u); last low %u.%u us; interrupt %u us",
              (unsigned) st.sent_idle, (unsigned) st.sent_key, (unsigned) st.entries, (unsigned) st.mid, (unsigned) st.skipped,
-             (unsigned) st.late, (unsigned) st.bad_pre, (unsigned) st.bad_sync, (unsigned) st.pre0, (unsigned) st.pre2, (unsigned) st.pre3,
+             (unsigned) st.late, (unsigned) st.bad_pre, (unsigned) st.bad_sync, (unsigned) st.pre0, (unsigned) st.pre2, (unsigned) st.pre3, (unsigned) st.off_sync, (unsigned) st.off_second, (unsigned) st.off_missed,
              (unsigned) (st.last_low_us10 / 10), (unsigned) (st.last_low_us10 % 10), (unsigned) st.last_isr_us);
   e0 = st.entries; i0 = st.sent_idle; k0 = st.sent_key; f0 = fails;
   return changed;

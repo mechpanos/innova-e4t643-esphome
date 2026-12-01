@@ -2,13 +2,15 @@
 # -*- coding: utf-8 -*-
 """test_tx.py - checks on a PC the tail the transmitter (esphome/fancoil_tx.h) will send, before any flashing.
 
-    python3 tools/test_tx.py captures/2026-12-01_no_display.log.gz [name=value ...]
+    python3 tools/test_tx.py captures/2026-12-01_no_display.log.gz captures/2026-12-01_no_display_unit_off.log.gz [name=value ...]
 
 What it checks:
  1. The transmitter's pattern for each key is the one recorded from the real display (tools/key_tails.json).
  2. For every frame WITHOUT a tail in the capture and for every key: with the transmitter's tail laid over the board's
     burst, the firmware's decoder reads it as idle or as the right key, and the 56 data bits are unchanged.
  3. The same if the transistor is slow to let the line go (delay_rel_us), with and without compensation (rel_adv_us).
+ 4. If the capture has frames of a unit that is OFF (a short and a long burst): with the tail laid over the pair, the
+    decoder still says "unit off" and reads the key.
 
 What it does NOT check: the interrupt on the ESP32 (timing on real hardware), the transistor, and whether the board
 accepts the tail. On the unit, the decoder read back tails that the board ignored (docs/PROTOCOL.md section 14).
@@ -63,6 +65,15 @@ def run(extra, title):
         print("  %-17s %d frames, parsed %d, read as %s %d, same 56 bits %d   %s" % (
             labels[k], n, parsed, "idle" if k == 0 else "the key", good, same, "" if good == n and same == n else "<<<"))
         if not opts and not extra and (good != n or same != n): bad += 1
+    first = True
+    for l in out:
+        if not l.startswith("O "): continue
+        if first: print("  -- unit off, no display (pairs of a short and a long burst) --"); first = False
+        k, n, off, keyok, offr = [int(x) for x in l.split()[1:]]
+        # the first 3 are needed for the confirmation; after that it must hold in every frame
+        good = off >= n - 3 and keyok >= n - 3 and offr == n
+        print("  %-17s %d frames, recognised as unit-off frames %d, said \"off\" %d, right key %d   %s" % (labels[k], n, offr, off, keyok, "" if good else "<<<"))
+        if not opts and not extra and not good: bad += 1
 run([], "THE TRANSMITTER'S TAIL OVER THE FRAMES WITHOUT A TAIL (transistor with no delay):")
 if not opts:
     for d in (4, 8):

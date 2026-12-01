@@ -1,16 +1,20 @@
 # -----------------------------------------------------------------------------
-# fancoil_tx.yaml - MILESTONE 3: everything fancoil.yaml does, PLUS a tail transmitter on GPIO25.  EXPERIMENTAL.
+# fancoil_tx.yaml - MILESTONE 3: everything fancoil.yaml does, PLUS a tail transmitter on GPIO25 and a thermostat.  EXPERIMENTAL.
 #
 # READ THIS FIRST
 #   This firmware TRANSMITS to the fan coil's main board. It was tried on ONE unit, on ONE evening (1 Dec 2026), with
-#   the touch display UNPLUGGED from the COMM cable: the board accepted "fan night" and "fan auto" 10 times out of 10.
-#   Nothing else has been sent. See ../docs/PROTOCOL.md section 14, ../docs/HARDWARE.md and the disclaimer in ../README.md.
-#   Use at your own risk.
+#   the touch display UNPLUGGED from the COMM cable. The board accepted seven of the eight keys from it, and the
+#   thermostat entity below set the target temperature, switched the unit off and on, and changed the fan speed.
+#   The mode key (heat/cool) has never been sent. See ../docs/PROTOCOL.md sections 14 and 15, ../docs/HARDWARE.md and the
+#   disclaimer in ../README.md. Use at your own risk.
 #
 # WHAT IT ADDS TO fancoil.yaml (which is included whole, unchanged)
+#   - A CLIMATE ENTITY, "Thermostat": target temperature, off / heat / cool, fan auto / quiet / low / high. The controller
+#     (fancoil_ctl.h) presses the keys and releases each one as soon as the board reacts: one setpoint step per press, the
+#     on/off key held until the unit changes state. "Controller" says what it is doing.
 #   - The tail transmitter (fancoil_tx.h): after every frame of the board, the ESP32 makes the tail the display used to make.
 #     At boot it is OFF. It is switched on only from Home Assistant:
-#       switch "TX idle tail on every frame", buttons "TX send ...", button "TX stop"
+#       the Thermostat entity, switch "TX idle tail on every frame", buttons "TX send ...", button "TX stop"
 #   - "Tail on the line": which tail the RECEIVER reads (none / idle / key or other).
 #   - "TX status": what was sent and how many frames it failed to lock onto, every 5 s while it runs.
 #   - Timing settings as numbers, so they can be corrected without reflashing.
@@ -24,7 +28,8 @@
 #
 # CHECK ON A PC BEFORE FLASHING
 #       python3 ../tools/test_decoder.py --quiet ../captures/*.log.gz
-#       python3 ../tools/test_tx.py ../captures/2026-12-01_no_display.log.gz
+#       python3 ../tools/test_tx.py ../captures/2026-12-01_no_display.log.gz ../captures/2026-12-01_no_display_unit_off.log.gz
+#       python3 ../tools/test_ctl.py                 (the controller against a simulated board)
 # -----------------------------------------------------------------------------
 
 packages:
@@ -33,6 +38,19 @@ packages:
 esphome:
   includes:
     - fancoil_tx.h
+    - fancoil_ctl.h
+
+# The climate entity (components/innova_fc): it reads from the decoder and writes through the controller in fancoil_ctl.h.
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [innova_fc]
+
+climate:
+  - platform: innova_fc
+    id: clim
+    name: "Thermostat"
 
 wifi:
   power_save_mode: none
@@ -54,6 +72,13 @@ interval:
           if (k != last) {
             last = k;
             id(ts_tail).publish_state(k == 0 ? "none" : k == 1 ? "idle" : k == 2 ? "key or other" : "unknown");
+          }
+          // what the controller is doing
+          auto &c = fancoil_ctl::ctl();
+          if (c.status_changed) {
+            c.status_changed = false;
+            id(ts_ctl).publish_state(c.status);
+            ESP_LOGI("ctl", "%s", c.status);
           }
   # transmitter status
   - interval: 5s
@@ -80,6 +105,12 @@ text_sensor:
     entity_category: diagnostic
     update_interval: never
   - platform: template
+    id: ts_ctl
+    name: "Controller"
+    icon: mdi:robot-outline
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
     id: ts_tx
     name: "TX status"
     icon: mdi:broadcast
@@ -100,7 +131,8 @@ switch:
       - lambda: fancoil_tx::set_idle(false);
 
 number:
-  # how many frames one "press" lasts: 16 = about 0.5 s; 50 = about 1.6 s (on/off, mode change); 320 = about 10 s
+  # how many frames one press of the four fan-speed buttons lasts: 16 = about 0.5 s. The plus, minus, on-off and mode
+  # buttons do not use it: they go through the controller.
   - platform: template
     id: n_tx_frames
     name: "TX key length (frames)"
@@ -190,6 +222,7 @@ button:
     entity_category: config
     on_press:
       - lambda: |-
+          fancoil_ctl::ctl().abort(fancoil_ctl::driver(), "STOP from Home Assistant");
           fancoil_tx::stop();
           id(sw_tx_idle).publish_state(false);
   - platform: template
@@ -204,7 +237,6 @@ button:
     entity_category: config
     on_press:
       - lambda: fancoil_tx::send_key(fancoil_tx::K_NIGHT, (int) id(n_tx_frames).state);
-  # THE SIX BELOW HAVE NEVER BEEN SENT TO A BOARD.
   - platform: template
     name: "TX send fan low"
     icon: mdi:gesture-tap
@@ -218,26 +250,29 @@ button:
     on_press:
       - lambda: fancoil_tx::send_key(fancoil_tx::K_HIGH, (int) id(n_tx_frames).state);
   - platform: template
-    name: "TX send plus"
+    name: "TX send plus"            # ONE step up: the key is released as soon as the setpoint changes
     icon: mdi:gesture-tap
     entity_category: config
     on_press:
-      - lambda: fancoil_tx::send_key(fancoil_tx::K_PLUS, (int) id(n_tx_frames).state);
+      - lambda: fancoil_ctl::ctl().step(+1, millis());
   - platform: template
-    name: "TX send minus"
+    name: "TX send minus"           # ONE step down
     icon: mdi:gesture-tap
     entity_category: config
     on_press:
-      - lambda: fancoil_tx::send_key(fancoil_tx::K_MINUS, (int) id(n_tx_frames).state);
+      - lambda: fancoil_ctl::ctl().step(-1, millis());
   - platform: template
-    name: "TX send mode"
+    name: "TX send mode"            # NEVER SENT TO A BOARD. A hold of 55 frames (1.75 s), once, result not checked
     icon: mdi:gesture-tap
     entity_category: config
     on_press:
-      - lambda: fancoil_tx::send_key(fancoil_tx::K_MODE, (int) id(n_tx_frames).state);
+      - lambda: fancoil_ctl::ctl().change_mode(millis());
   - platform: template
-    name: "TX send on-off"
+    name: "TX send on-off"          # held until the unit changes state (at most 90 frames)
     icon: mdi:gesture-tap
     entity_category: config
     on_press:
-      - lambda: fancoil_tx::send_key(fancoil_tx::K_ONOFF, (int) id(n_tx_frames).state);
+      - lambda: |-
+          auto &t = fancoil::tracker();
+          if (!t.power_valid) { ESP_LOGW("ctl", "it is not known yet whether the unit is on"); return; }
+          fancoil_ctl::ctl().set_power(t.display_off, millis());

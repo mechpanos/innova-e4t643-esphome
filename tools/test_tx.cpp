@@ -7,6 +7,7 @@
 // the board's burst (line = board AND NOT transmitter), cuts the burst where the line stays constant for 300 us (as the
 // receiver does), and hands it to the SAME decoder that reads the tails of the real display.
 // Output, one line per key:  K <index> <frames> <parsed> <idle> <right key> <same 56 bits>
+//         and, if the input has unit-off pairs:  O <index> <pairs> <said "off"> <right key> <recognised as unit-off frames>
 #include "fancoil_decode.h"
 #include "fancoil_tx.h"
 #include <vector>
@@ -37,6 +38,8 @@ int main(int argc, char **argv) {
     else { fprintf(stderr, "unknown setting %s\n", name.c_str()); return 2; }
   }
   std::vector<std::vector<int32_t>> frames;
+  std::vector<std::pair<std::vector<int32_t>, std::vector<int32_t>>> off_pairs;     // unit off: (short burst, long burst)
+  std::vector<int32_t> pending_short;
   std::string line;
   while (std::getline(std::cin, line)) {
     std::istringstream is(line);
@@ -44,7 +47,11 @@ int main(int argc, char **argv) {
     while (is >> v) b.push_back((int32_t) v);
     if (b.empty()) continue;
     fancoil::Frame f = fancoil::parse(b.data(), b.size());
-    if (f.ok && f.no_tail) frames.push_back(b);
+    if (f.ok && f.no_tail) { frames.push_back(b); pending_short.clear(); continue; }
+    if (fancoil::is_off_sync(b.data(), b.size())) { pending_short = b; continue; }
+    fancoil::Frame g;
+    if (!pending_short.empty() && fancoil::parse_off_long(b.data(), b.size(), g) && g.no_tail) off_pairs.push_back({pending_short, b});
+    pending_short.clear();
   }
   const double T = fancoil::TICK;
   for (uint8_t k = 0; k < fancoil_tx::K_COUNT; k++) {
@@ -84,6 +91,50 @@ int main(int argc, char **argv) {
       else if (f.tail_ok && fancoil::key_of(f.tail) == expected(k) && k != fancoil_tx::K_IDLE) keyok++;
     }
     printf("K %u %zu %u %u %u %u\n", (unsigned) k, frames.size(), parsed, idle, keyok, same);
+  }
+
+  // -- UNIT OFF --
+  // D is the end of the short burst (the rising edge after the low of 2 ticks), as the interrupt finds it. The long
+  // burst starts 31 ticks later (bits 0-30 are "1"). The tail is laid over them, and the resulting bursts are fed in
+  // order to a Tracker: it must say "off" and read the key.
+  for (uint8_t k = 0; k < fancoil_tx::K_COUNT && !off_pairs.empty(); k++) {
+    fancoil_tx::Edge ed[fancoil_tx::MAX_EDGES];
+    size_t ne = fancoil_tx::build_edges(k, c, ed);
+    fancoil::Tracker tr;
+    unsigned said_off = 0, key_ok = 0, n = 0;
+    uint32_t now = 1000;
+    for (auto &pr : off_pairs) {
+      if (n >= 60) break;
+      n++; now += 32;
+      double D = 0; for (int32_t v : pr.first) D += std::abs((double) v);
+      struct Ev { double t; int src; bool lvl; };
+      std::vector<Ev> ev;
+      double t = 0;
+      for (int32_t v : pr.first) { ev.push_back({t, 0, v > 0}); t += std::abs((double) v); }
+      ev.push_back({t, 0, true});
+      t = D + 31 * T;
+      for (int32_t v : pr.second) { ev.push_back({t, 0, v > 0}); t += std::abs((double) v); }
+      ev.push_back({t, 0, true});
+      for (size_t i = 0; i < ne; i++) ev.push_back({D + ed[i].t_c100 / 100.0 + (ed[i].pull ? 0 : delay_rel), 1, ed[i].pull});
+      std::stable_sort(ev.begin(), ev.end(), [](const Ev &a, const Ev &b2) { return a.t < b2.t; });
+      bool board = true, pull = false, cur = true; double last = 0;
+      std::vector<int32_t> out;
+      auto flush = [&]() { if (out.size() >= 2) tr.feed(out.data(), out.size(), now); out.clear(); };
+      for (auto &e : ev) {
+        if (e.src == 0) board = e.lvl; else pull = e.lvl;
+        bool lvl = board && !pull;
+        if (lvl == cur) continue;
+        double d = e.t - last;
+        if (d >= 300) flush();                                       // 300 us of no change: the receiver closes the burst
+        else if (!out.empty() || !cur) out.push_back((int32_t) lround(cur ? d : -d));
+        cur = lvl; last = e.t;
+      }
+      flush();
+      if (tr.power_valid && tr.display_off) said_off++;
+      if (k == fancoil_tx::K_IDLE ? tr.key == fancoil::KEY_NONE : tr.key == expected(k)) key_ok++;
+      tr.clear_changes();
+    }
+    printf("O %u %u %u %u %u\n", (unsigned) k, n, said_off, key_ok, tr.off_frames);
   }
   return 0;
 }

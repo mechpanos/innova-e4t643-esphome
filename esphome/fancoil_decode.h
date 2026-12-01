@@ -282,6 +282,11 @@ struct Tracker {
   // Not part of clear_changes(): the caller reads it whenever it likes (same value 3 times in a row).
   uint32_t no_tail_frames{0}, idle_tail_frames{0}, other_tail_frames{0};
   uint8_t tail_kind{255}, tail_kind_cand{255}, tail_kind_n{0};
+
+  // the LAST frame as it arrived, without the three-in-a-row confirmation; for the controller (fancoil_ctl.h), which has
+  // to release a key in the very frame in which the board reacted. `frames` is its clock: it goes up with every frame.
+  bool last_normal{false};
+  uint64_t last_bits{0};
   void feed_tail_kind_(uint8_t k) {
     if (k == 0) no_tail_frames++; else if (k == 1) idle_tail_frames++; else other_tail_frames++;
     if (tail_kind_n && k == tail_kind_cand) { if (tail_kind_n < 255) tail_kind_n++; } else { tail_kind_cand = k; tail_kind_n = 1; }
@@ -303,6 +308,7 @@ struct Tracker {
       if (off_sync && now - off_sync_ms <= 15 && parse_off_long(b, n, g)) {
         off_sync = false;
         frames++; off_frames++; last_frame_ms = now; any_frame = true;
+        last_normal = false;
         if (off_n < 255) off_n++;
         if (off_n == 3 && (!power_valid || !display_off)) {
           display_off = true; power_valid = true; power_changed = true;
@@ -321,6 +327,7 @@ struct Tracker {
     }
     off_sync = false; off_n = 0;
     frames++; last_frame_ms = now; any_frame = true;
+    last_normal = true; last_bits = f.bits;
     feed_tail_kind_(f.no_tail ? 0 : f.tail_idle ? 1 : 2);
 
     // 1) image: identical 3 times in a row
@@ -412,6 +419,8 @@ inline FanGuess &fan_guess() { static FanGuess g; return g; }
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 namespace fancoil {
+using esphome::millis;      // this file is also included from components/innova_fc, before any "using namespace esphome"
+using esphome::micros;
 // Prints a burst EXACTLY like ESPHome's "dump: raw", so that the tools (fcwave.load_bursts)
 // read logs of this firmware the same way as logs of raw_capture.yaml.
 // The tag tells the lines apart: "remote.raw" = white wire (as always), "remote.yellow" = yellow wire.

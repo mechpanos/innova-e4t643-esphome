@@ -4,13 +4,16 @@ Reverse-engineering the **COMM** link between the main board and the touch displ
 that have **no Modbus terminals**, so that they can be read — and controlled — from Home Assistant with an
 ESP32 and a handful of cheap parts.
 
-> **Status — milestone 3 reached on 1 December 2026: the board accepts a key sent by the ESP32.**
+> **Status — milestone 3 reached on 1 December 2026: the board accepts keys sent by the ESP32, and a thermostat
+> entity in Home Assistant drives it.**
 > Reading has worked since 25 November: an ESP32 running ESPHome decodes the line and publishes room
 > temperature, fan speed, the heating/cooling symbols and every key touch to Home Assistant, and all eight
 > keys are known. On 1 December the display was unplugged and the ESP32 took its place on the line with one
-> transistor: the board changed fan speed to **night** and back to **auto** on command, **10 times out of 10**.
-> **That is all that has been written so far**: two of the eight keys, one unit, one evening, display unplugged.
-> The setpoint has not been changed from the ESP32 yet, and display and ESP32 do not yet share the line.
+> transistor. By the end of the evening the board had accepted **seven of the eight keys** from it, and a
+> climate entity was setting the target temperature one degree at a time, switching the unit off and on, and
+> changing the fan speed.
+> **What that is and is not:** one unit, one evening, **display unplugged**. The mode key (heat/cool) has never
+> been sent. Display and ESP32 do not yet share the line, so right now it is Home Assistant *or* the touch panel.
 
 This is a work log published while the work is still going on. It is updated at every milestone.
 It is not affiliated with or endorsed by Innova.
@@ -112,14 +115,18 @@ Not yet checked: behaviour over many hours, and more than one physical unit. Eve
 
 ## What works today: writing (experimental)
 
-`esphome/fancoil_tx.yaml` is the same firmware plus a transmitter. With the **display unplugged**, it makes
-the part of the frame the display used to make — the tail — and can put a key into it.
+`esphome/fancoil_tx.yaml` is the same firmware plus a transmitter and a thermostat. With the **display
+unplugged**, it makes the part of the frame the display used to make — the tail — and can put a key into it.
 
 | Entity | What it does |
 |---|---|
-| TX send fan night, TX send fan auto | send that key for 16 frames (0.5 s). **These two are the ones that have been tried**: the board changed speed 10 times out of 10 |
-| TX send fan low / fan high / plus / minus / mode / on-off | the same for the other six keys. **Never sent to a board** |
-| TX key length (frames) | how long a press lasts; mode and on/off need about 50 frames (1.6 s) |
+| **Thermostat** (climate) | target temperature, mode off / heat / cool, fan auto / quiet (= night) / low / high, current temperature, and whether the unit is heating, cooling or idle. A small controller presses the keys and releases each one in the frame in which the board reacts. **Seen working:** target up and down one degree at a time (16 steps of 16), off, on, off-then-on at once, all four fan speeds. **Never tried:** heat ↔ cool |
+| Controller | what the controller is doing, e.g. `setpoint 23 -> 24` |
+| TX send fan auto / night / low / high | send that key for 16 frames (0.5 s). All four have been accepted |
+| TX send plus, TX send minus | one step of the setpoint, through the controller |
+| TX send on-off | holds the on/off key until the unit changes state, through the controller |
+| TX send mode | a 1.75 s hold of the mode key. **Never sent to a board** |
+| TX key length (frames) | how long a press of the four fan buttons lasts |
 | TX idle tail on every frame | sends the idle tail the display would send. Not needed for a key to be accepted |
 | TX stop | stops everything |
 | Tail on the line | what the receiver sees after the 56 bits: none / idle / key or other |
@@ -137,9 +144,16 @@ What the evening of 1 December showed ([PROTOCOL.md](docs/PROTOCOL.md) §13–14
   those keys back correctly. Reading your own transmission back proves nothing; only the board's reaction does.
 - The transmitter is off at boot and sends only on command.
 
-What it did **not** show: the other six keys; the setpoint; keys that must be held; more than one evening;
-a second unit; what the board does after days without a display. And this is not yet the goal: with the
-display unplugged there is no touch panel. Putting both on the line is the next milestone.
+- A held `+` or `−` repeats: half a second moved the setpoint by 3. The controller therefore releases the key
+  the moment the digit changes, and gets exactly one step per press.
+- **The board only notices a key being released if an idle tail follows it.** Three presses with short gaps and
+  no tail between them counted as one press, and did nothing. With an idle tail in the gaps: 16 presses, 16 steps.
+- **While the unit is off its frames are different** (and come in two pieces). The first transmitter could switch
+  the unit off and then could not switch it on again. It took two more builds to get that right.
+
+What it did **not** show: the mode key; the limits of the setpoint; more than one evening; a second unit; what
+the board does after days without a display. And this is not yet the goal: with the display unplugged there is
+no touch panel. Putting both on the line is the next milestone.
 
 ## How the link works, briefly
 
@@ -170,9 +184,10 @@ Full details, evidence and open questions: **[docs/PROTOCOL.md](docs/PROTOCOL.md
 | 2 | Complete the key dictionary (the on/off key, the long press of the mode key, the frame while the display is off) | ✅ 25 Nov 2026 — the bits of the display-off frame are inferred, not measured |
 | 2b | Firmware catches up: display off, automatic changeover, the on/off key by name, bit 29, an experimental "fan running" | ✅ 26 Nov 2026 — runs on the unit; switching off and on was then seen live, automatic changeover not yet |
 | 3 | Prove that the board accepts a key tail sent by the ESP32 | ✅ 1 Dec 2026 — fan night and fan auto, 10 of 10, display unplugged. The other six keys and the held keys: not tried |
-| 3b | Send the remaining keys (fan low, fan high, `+`, `−`, mode, on/off), including the ones that must be held | open |
+| 3b | Send the remaining keys (fan low, fan high, `+`, `−`, mode, on/off), including the ones that must be held | ✅ 1 Dec 2026 for all but **mode**, which has never been sent |
+| 3c | A `climate` entity that works with the display unplugged | ✅ 1 Dec 2026 — target temperature, off/on, fan speeds; heat ↔ cool untried |
 | 4 | Bridge: ESP32 between board and display, both keep working | open — the display's tail has to pass through the ESP32, because a key is an extra *high* tick that cannot be added to a line the display is holding low |
-| 5 | A proper `climate` entity in Home Assistant | open |
+| 5 | The same `climate` entity with the display connected, showing what the panel sets and the other way round | open |
 | 6 | Repeat on more units | open |
 
 The fallback that was kept in reserve in case milestone 3 failed — the microcontroller's UART, which needs
@@ -183,9 +198,9 @@ soldering — is not needed for now.
 | Path | What |
 |---|---|
 | `esphome/fancoil.yaml`, `fancoil_decode.h` | the read-only firmware, with raw logging of either wire and a recorder for both |
-| `esphome/fancoil_tx.yaml`, `fancoil_tx.h` | the same plus the tail transmitter (milestone 3). **Writes to the board.** Experimental |
+| `esphome/fancoil_tx.yaml`, `fancoil_tx.h`, `fancoil_ctl.h`, `components/innova_fc/` | the same plus the tail transmitter, the controller that presses keys in a closed loop, and the climate entity (milestone 3). **Writes to the board.** Experimental |
 | `esphome/raw_capture.yaml` | firmware that only logs raw pulse durations |
-| `tools/` | Python tools that read those logs: frame parser, timeline, key dictionary, per-touch timing, symbol timeline, memory-recording reader, decoder test, transmitter test, and a timeline of the transmitter captures |
+| `tools/` | Python tools that read those logs: frame parser, timeline, key dictionary, per-touch timing, symbol timeline, memory-recording reader, decoder test, transmitter test, a timeline of the transmitter captures, and a simulated board to test the controller against |
 | `captures/` | the raw captures everything here is derived from |
 | `docs/PROTOCOL.md` | what is known about the link, with the evidence for each claim |
 | `docs/HARDWARE.md` | wiring of the read-only tap and of the transmitter, wire colours, safety |
@@ -216,7 +231,9 @@ python3 tools/symbols.py  captures/2026-11-25_keys_part2.log.gz
 python3 tools/rec.py      captures/2026-11-25_recordings_keys.log.gz --frames   # all 8 keys, white and yellow together
 python3 tools/test_decoder.py captures/*.log.gz
 python3 tools/tx_timeline.py captures/2026-12-01_tx_keys.log.gz              # keys sent by the ESP32: which ones the board accepted
+python3 tools/tx_timeline.py captures/2026-12-01_thermostat_1.log.gz         # setpoint steps without and with an idle tail between presses
 python3 tools/test_tx.py     captures/2026-12-01_no_display.log.gz           # the transmitter's tail, checked on a PC
+python3 tools/test_ctl.py                                                    # the controller against a simulated board
 ```
 
 ## How you can help
@@ -228,6 +245,8 @@ python3 tools/test_tx.py     captures/2026-12-01_no_display.log.gz           # t
   16-bit linear check field that is not a plain CRC? It may be a known display-driver or vendor protocol.
 - **Do you know what bit 29 is for?** It flips when the unit is switched on with its on/off key and flips back
   at the first setpoint change. Nothing visible on the display changes with it.
+- **Have you ever changed heat ↔ cool on one of these from anything but the panel?** It is the one key this
+  project has not dared to send blind.
 - **Can you repeat milestone 3 on your unit?** Whether the timing that worked here (the tail falling 910 µs after
   the start of the data, with a 5 µs margin on at least one side) holds on a second board is the most useful
   thing anyone could tell us now.
@@ -263,7 +282,7 @@ Innova. Product and model names are used only to identify the equipment the note
   lawful and compatible with your warranty.
 
 Since 1 December 2026 the project also **transmits** to the board (`esphome/fancoil_tx.yaml`). The documents
-say exactly what was tried and what happened: two keys, one unit, one evening. Everything above applies to
+say exactly what was tried and what happened: seven keys and a thermostat, one unit, one evening. Everything above applies to
 that more than to anything else here. A firmware that presses keys on a heating appliance can switch it on,
 off, or to a mode you did not intend, when nobody is there to see it.
 
