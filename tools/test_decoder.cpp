@@ -42,8 +42,10 @@ int main() {
       if (tr.key == fancoil::KEY_UNKNOWN) printf("E %lld key unknown-%04X\n", ms, tr.key_code);
       else printf("E %lld key %s\n", ms, fancoil::key_name(tr.key));
     }
+    static uint8_t last_kind = 255;
+    if (tr.tail_kind != last_kind) { last_kind = tr.tail_kind; printf("E %lld tail-on-the-line %s\n", ms, last_kind == 0 ? "none" : last_kind == 1 ? "idle" : "key-or-other"); }
     tr.clear_changes();
   }
-  printf("S frames=%u rejected=%u bad_digits=%u odd_bits=%u off_frames=%u\n", tr.frames, tr.rejected, tr.bad_digits, tr.odd_bits, tr.off_frames);
+  printf("S frames=%u rejected=%u bad_digits=%u odd_bits=%u off_frames=%u no_tail=%u\n", tr.frames, tr.rejected, tr.bad_digits, tr.odd_bits, tr.off_frames, tr.no_tail_frames);
   return 0;
 }

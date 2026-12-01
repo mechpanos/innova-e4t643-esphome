@@ -2,7 +2,7 @@
 // fancoil_decode.h - decoder for the white COMM wire (main board -> touch display)
 // of an Innova fan coil with the E4T643 on-board control.
 //
-// READ ONLY. It never drives a line.
+// READ ONLY. It never drives a line. (The transmitter of milestone 3 is a separate file: fancoil_tx.h.)
 //
 // Plain C++ with no ESPHome dependency, so the same code can be run on a PC against
 // captured logs (tools/test_decoder.py). parse() is a line-by-line port of
@@ -14,6 +14,8 @@
 //   29: changes (1 after switching on with the on/off key, 0 at the first setpoint change) - meaning unknown
 //   The tail after the 56 bits carries the key being touched (8 keys).
 //   Both symbols lit = automatic changeover. With the display off the frame arrives as two bursts (see Tracker).
+//   WITHOUT THE DISPLAY on the line (docs/PROTOCOL.md section 13, 1 Dec 2026) the frame has no tail: the burst ends at
+//   the last low data bit. It is accepted with no_tail = true.
 // What it does NOT know: the rule of the check bits (39-54). That is why an image is only
 // accepted after it arrives identical 3 times in a row (the board repeats it 31 times a second).
 // -----------------------------------------------------------------------------
@@ -36,6 +38,7 @@ struct Frame {
   uint64_t bits{0};        // weight 1<<k = value of line bit k (1 = not lit)
   bool tail_idle{false};   // idle tail
   bool tail_ok{false};     // the 16 tail ticks were found
+  bool no_tail{false};     // the burst ends inside the data: no tail at all (the display is not on the line)
   uint16_t tail{0};        // the 16 ticks after the first high pulse of the tail, tick 1 = MSB
 };
 
@@ -70,7 +73,7 @@ inline Frame parse(const int32_t *b, size_t n) {
   double t = 0;
   edges[0] = 0;
   for (size_t i = 0; i < n; i++) { t += absd(b[i]); edges[i + 1] = t; }
-  if (t < 900 || t > 2200) return f;
+  if (t < 700 || t > 2200) return f;      // 700: a frame without a tail (with a tail, above 1,400)
 
   // anchor at the start of the burst: [pre-pulse L2/L3, H1] + sync L1 H1 L1 H1 L1 H1 L1 H(>=1)
   size_t start;
@@ -83,7 +86,10 @@ inline Frame parse(const int32_t *b, size_t n) {
   if (last < 0.6 * TICK) return f;
   double t0 = one_tick(last) ? edges[start + 8] : edges[start + 7] + TICK;
   double extra = (edges[n] - t0) / TICK - NDATA;
-  if (extra < 24 || extra > 48) return f;
+  if (extra < 4) {                         // no tail: the burst ends at the last low data bit (bits 36-55) or just after
+    if (extra < -20) return f;
+    f.no_tail = true;
+  } else if (extra < 24 || extra > 48) return f;
 
   uint64_t bits = (1ULL << NDATA) - 1;
   size_t i = start + 7;
@@ -96,6 +102,7 @@ inline Frame parse(const int32_t *b, size_t n) {
   }
   f.bits = bits;
   f.ok = true;
+  if (f.no_tail) return f;
 
   // -- TAIL --
   // idle: the burst ends with H1 L13 H6 L5 (the L13 slips by +-1)
@@ -125,11 +132,15 @@ inline bool is_off_sync(const int32_t *b, size_t n) {
 }
 // The long burst: fills only the tail of f. The tail starts after the first long low period that lies at least
 // 20 ticks into the burst (bits 31-37 at its start are seven zeros too and must not count).
+// WITHOUT THE DISPLAY on the line the long burst has no tail and, if the image is the same, lasts about 320 us
+// (L7 H2 L3 H2 L1 H3 L2). It is accepted with no_tail. THIS HAS NOT BEEN TESTED: the unit has not been switched off
+// with the display unplugged.
 inline bool parse_off_long(const int32_t *b, size_t n, Frame &f) {
-  if (n < 12 || n > 70 || b[0] > 0) return false;
+  if (n < 5 || n > 70 || b[0] > 0) return false;
   double t = 0;
   for (size_t k = 0; k < n; k++) t += absd(b[k]);
-  if (t < 600 || t > 1600) return false;
+  if (t < 250 || t > 1600) return false;
+  if (t < 600) { if (absd(b[0]) / TICK < 4.5) return false; f.no_tail = true; return true; }
   double tot = 0;
   for (size_t k = 0; k < n; k++) {
     double before = tot;
@@ -267,6 +278,16 @@ struct Tracker {
   // bit 29: it changes, meaning unknown
   bool bit29{false}, bit29_valid{false}, bit29_changed{false};
 
+  // what tail the line carries (milestone 3): 0 = none, 1 = idle, 2 = a key or something else; 255 = not known yet.
+  // Not part of clear_changes(): the caller reads it whenever it likes (same value 3 times in a row).
+  uint32_t no_tail_frames{0}, idle_tail_frames{0}, other_tail_frames{0};
+  uint8_t tail_kind{255}, tail_kind_cand{255}, tail_kind_n{0};
+  void feed_tail_kind_(uint8_t k) {
+    if (k == 0) no_tail_frames++; else if (k == 1) idle_tail_frames++; else other_tail_frames++;
+    if (tail_kind_n && k == tail_kind_cand) { if (tail_kind_n < 255) tail_kind_n++; } else { tail_kind_cand = k; tail_kind_n = 1; }
+    if (tail_kind_n == 3) tail_kind = k;
+  }
+
   void clear_changes() {
     img_changed = room_changed = setpoint_changed = speed_changed = screen_changed = mode_changed = key_changed = false;
     heat.changed = cool.changed = false;
@@ -288,6 +309,7 @@ struct Tracker {
           img_valid = false; cand_n = 0; screen_valid = false;      // after switching on everything is read again
         }
         if (display_off) { heat.update(false, now); cool.update(false, now); }
+        feed_tail_kind_(g.no_tail ? 0 : g.tail_idle ? 1 : 2);
         // key: with the display off only idle or a known key is accepted (the tail position here is an estimate)
         bool gi = g.tail_idle || !g.tail_ok || key_of(g.tail) == KEY_UNKNOWN;
         feed_tail_(gi, gi ? 0 : g.tail);
@@ -299,6 +321,7 @@ struct Tracker {
     }
     off_sync = false; off_n = 0;
     frames++; last_frame_ms = now; any_frame = true;
+    feed_tail_kind_(f.no_tail ? 0 : f.tail_idle ? 1 : 2);
 
     // 1) image: identical 3 times in a row
     uint64_t d = f.bits & MASK55;

@@ -1,0 +1,243 @@
+# -----------------------------------------------------------------------------
+# fancoil_tx.yaml - MILESTONE 3: everything fancoil.yaml does, PLUS a tail transmitter on GPIO25.  EXPERIMENTAL.
+#
+# READ THIS FIRST
+#   This firmware TRANSMITS to the fan coil's main board. It was tried on ONE unit, on ONE evening (1 Dec 2026), with
+#   the touch display UNPLUGGED from the COMM cable: the board accepted "fan night" and "fan auto" 10 times out of 10.
+#   Nothing else has been sent. See ../docs/PROTOCOL.md section 14, ../docs/HARDWARE.md and the disclaimer in ../README.md.
+#   Use at your own risk.
+#
+# WHAT IT ADDS TO fancoil.yaml (which is included whole, unchanged)
+#   - The tail transmitter (fancoil_tx.h): after every frame of the board, the ESP32 makes the tail the display used to make.
+#     At boot it is OFF. It is switched on only from Home Assistant:
+#       switch "TX idle tail on every frame", buttons "TX send ...", button "TX stop"
+#   - "Tail on the line": which tail the RECEIVER reads (none / idle / key or other).
+#   - "TX status": what was sent and how many frames it failed to lock onto, every 5 s while it runs.
+#   - Timing settings as numbers, so they can be corrected without reflashing.
+#   - WiFi without power saving. (On a power bank the ESP32 kept dropping out with the default setting.)
+#
+# IMPORTANT: "our receiver reads the key back correctly" does NOT mean "the board accepts it". With the tail 5 us late
+#   the receiver read every key and the board ignored all of them. The only valid check is the board's own 56 bits
+#   (for example the "Fan speed" entity changing).
+#
+# HARDWARE: ../docs/HARDWARE.md, section "The transmitter". The pins are fixed in fancoil_tx.h: GPIO34 in, GPIO25 out.
+#
+# CHECK ON A PC BEFORE FLASHING
+#       python3 ../tools/test_decoder.py --quiet ../captures/*.log.gz
+#       python3 ../tools/test_tx.py ../captures/2026-12-01_no_display.log.gz
+# -----------------------------------------------------------------------------
+
+packages:
+  base: !include fancoil.yaml
+
+esphome:
+  includes:
+    - fancoil_tx.h
+
+wifi:
+  power_save_mode: none
+
+interval:
+  # sets the transmitter up on the first call; after that, turns the interrupt off when there is nothing to send
+  - interval: 100ms
+    then:
+      - lambda: |-
+          static bool init = false;
+          if (!init) { init = true; fancoil_tx::setup(); }
+          fancoil_tx::poll();
+  # which tail the receiver reads
+  - interval: 500ms
+    then:
+      - lambda: |-
+          static uint8_t last = 254;
+          uint8_t k = fancoil::tracker().tail_kind;
+          if (k != last) {
+            last = k;
+            id(ts_tail).publish_state(k == 0 ? "none" : k == 1 ? "idle" : k == 2 ? "key or other" : "unknown");
+          }
+  # transmitter status
+  - interval: 5s
+    then:
+      - lambda: |-
+          char buf[160];
+          static bool was_idle = false;
+          bool changed = fancoil_tx::status(buf, sizeof(buf));
+          bool idle_now = !fancoil_tx::st.enabled;
+          if (changed || idle_now != was_idle || !id(ts_tx).has_state()) id(ts_tx).publish_state(buf);
+          was_idle = idle_now;
+          auto &t = fancoil::tracker();
+          static uint32_t n0 = 0, i0 = 0, o0 = 0, r0 = 0;
+          if (fancoil_tx::st.enabled)
+            ESP_LOGI("tx", "the receiver saw in the last 5 s: no tail %u, idle %u, key or other %u, unparsed %u",
+                     (unsigned) (t.no_tail_frames - n0), (unsigned) (t.idle_tail_frames - i0), (unsigned) (t.other_tail_frames - o0), (unsigned) (t.rejected - r0));
+          n0 = t.no_tail_frames; i0 = t.idle_tail_frames; o0 = t.other_tail_frames; r0 = t.rejected;
+
+text_sensor:
+  - platform: template
+    id: ts_tail
+    name: "Tail on the line"
+    icon: mdi:ray-end
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: ts_tx
+    name: "TX status"
+    icon: mdi:broadcast
+    entity_category: diagnostic
+    update_interval: never
+
+switch:
+  - platform: template
+    id: sw_tx_idle
+    name: "TX idle tail on every frame"
+    icon: mdi:broadcast
+    entity_category: config
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - lambda: fancoil_tx::set_idle(true);
+    turn_off_action:
+      - lambda: fancoil_tx::set_idle(false);
+
+number:
+  # how many frames one "press" lasts: 16 = about 0.5 s; 50 = about 1.6 s (on/off, mode change); 320 = about 10 s
+  - platform: template
+    id: n_tx_frames
+    name: "TX key length (frames)"
+    entity_category: config
+    mode: box
+    min_value: 1
+    max_value: 400
+    step: 1
+    initial_value: 16
+    optimistic: true
+    restore_value: false
+  - platform: template
+    id: n_tx_start
+    name: "TX tail start (us after the start of the data)"
+    entity_category: config
+    mode: box
+    min_value: 860
+    max_value: 960
+    step: 1
+    initial_value: 905
+    optimistic: true
+    restore_value: false
+    on_value:
+      - lambda: |-
+          fancoil_tx::cfg.start_us = (int) x; fancoil_tx::rebuild();
+  - platform: template
+    id: n_tx_low
+    name: "TX low before the start pulse (us)"
+    entity_category: config
+    mode: box
+    min_value: 80
+    max_value: 140
+    step: 1
+    initial_value: 112
+    optimistic: true
+    restore_value: false
+    on_value:
+      - lambda: |-
+          fancoil_tx::cfg.low_us = (int) x; fancoil_tx::rebuild();
+  - platform: template
+    id: n_tx_rel
+    name: "TX release earlier (us)"
+    entity_category: config
+    mode: box
+    min_value: -10
+    max_value: 30
+    step: 1
+    initial_value: 1
+    optimistic: true
+    restore_value: false
+    on_value:
+      - lambda: |-
+          fancoil_tx::cfg.rel_adv_us = (int) x; fancoil_tx::rebuild();
+  - platform: template
+    id: n_tx_pull
+    name: "TX pull earlier (us)"
+    entity_category: config
+    mode: box
+    min_value: -10
+    max_value: 30
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: false
+    on_value:
+      - lambda: |-
+          fancoil_tx::cfg.pull_adv_us = (int) x; fancoil_tx::rebuild();
+  - platform: template
+    id: n_tx_hold
+    name: "TX hold low after a key (us)"
+    entity_category: config
+    mode: box
+    min_value: 0
+    max_value: 2000
+    step: 10
+    initial_value: 400
+    optimistic: true
+    restore_value: false
+    on_value:
+      - lambda: |-
+          fancoil_tx::cfg.hold_us = (int) x; fancoil_tx::rebuild();
+
+button:
+  - platform: template
+    name: "TX stop"
+    icon: mdi:stop-circle
+    entity_category: config
+    on_press:
+      - lambda: |-
+          fancoil_tx::stop();
+          id(sw_tx_idle).publish_state(false);
+  - platform: template
+    name: "TX send fan auto"
+    icon: mdi:gesture-tap
+    entity_category: config
+    on_press:
+      - lambda: fancoil_tx::send_key(fancoil_tx::K_AUTO, (int) id(n_tx_frames).state);
+  - platform: template
+    name: "TX send fan night"
+    icon: mdi:gesture-tap
+    entity_category: config
+    on_press:
+      - lambda: fancoil_tx::send_key(fancoil_tx::K_NIGHT, (int) id(n_tx_frames).state);
+  # THE SIX BELOW HAVE NEVER BEEN SENT TO A BOARD.
+  - platform: template
+    name: "TX send fan low"
+    icon: mdi:gesture-tap
+    entity_category: config
+    on_press:
+      - lambda: fancoil_tx::send_key(fancoil_tx::K_LOW, (int) id(n_tx_frames).state);
+  - platform: template
+    name: "TX send fan high"
+    icon: mdi:gesture-tap
+    entity_category: config
+    on_press:
+      - lambda: fancoil_tx::send_key(fancoil_tx::K_HIGH, (int) id(n_tx_frames).state);
+  - platform: template
+    name: "TX send plus"
+    icon: mdi:gesture-tap
+    entity_category: config
+    on_press:
+      - lambda: fancoil_tx::send_key(fancoil_tx::K_PLUS, (int) id(n_tx_frames).state);
+  - platform: template
+    name: "TX send minus"
+    icon: mdi:gesture-tap
+    entity_category: config
+    on_press:
+      - lambda: fancoil_tx::send_key(fancoil_tx::K_MINUS, (int) id(n_tx_frames).state);
+  - platform: template
+    name: "TX send mode"
+    icon: mdi:gesture-tap
+    entity_category: config
+    on_press:
+      - lambda: fancoil_tx::send_key(fancoil_tx::K_MODE, (int) id(n_tx_frames).state);
+  - platform: template
+    name: "TX send on-off"
+    icon: mdi:gesture-tap
+    entity_category: config
+    on_press:
+      - lambda: fancoil_tx::send_key(fancoil_tx::K_ONOFF, (int) id(n_tx_frames).state);

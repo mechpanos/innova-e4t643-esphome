@@ -1,8 +1,10 @@
-# Hardware — the read-only tap
+# Hardware — the read-only tap, and the transmitter
 
-What is described here is what milestone 1 was reached with: an ESP32 **listening in parallel** on the
-cable between the fan coil's main board and its touch display. Nothing is cut, nothing on the board is
-soldered, and the ESP32 cannot drive the line.
+Two things are described here. First, what milestones 1 and 2 were reached with: an ESP32 **listening in
+parallel** on the cable between the fan coil's main board and its touch display. Nothing is cut, nothing on
+the board is soldered, and that ESP32 cannot drive the line. Second, at the end of the page, the one
+transistor that was added for milestone 3, with which the ESP32 **does** drive the line — tried on one unit,
+on one evening, with the display unplugged.
 
 ## Before you touch anything
 
@@ -105,8 +107,10 @@ unit was closed again.
 
 ## Firmware
 
-- `esphome/fancoil.yaml` — decodes the line and publishes to Home Assistant.
+- `esphome/fancoil.yaml` — decodes the line and publishes to Home Assistant. Read only.
 - `esphome/raw_capture.yaml` — only logs raw pulse durations; use it first on a unit nobody has looked at.
+- `esphome/fancoil_tx.yaml` — everything `fancoil.yaml` does, plus the transmitter described below. **It writes
+  to the board.** Read "The transmitter" before flashing it.
 
 Both expect a `secrets.yaml` next to them (see `secrets.yaml.example`). That file is git-ignored on purpose.
 
@@ -120,17 +124,68 @@ Both expect a `secrets.yaml` next to them (see `secrets.yaml.example`). That fil
   the 50 Hz mains frequency here), and several times that while the fan runs. `Fan running (experimental)`
   is derived from the same wire; compare it with what you hear before trusting it.
 - Hold the on/off key until the display goes dark: `Unit on` should turn off and `Display shows` should read
-  `off`. (On the unit this was developed on, that has so far only been checked on a PC against recordings.)
+  `off`. (Seen on the unit this was developed on: four times on 26 November, off within 1–2 s of the key and on
+  again 2–3 s after the second hold.)
 
 If you get bursts but no frames, check the ground first (red, not black), then whether your unit's frame
 differs — in that case a raw capture is exactly what this project would like to see.
 
-## Next phase — planned, NOT tested
+**A loose white wire looks like this:** no frames at all, and bursts on the white input whose rhythm is the
+50 µs of the yellow wire, strongest while the fan runs; with the yellow wire quiet, a few stray pulses a
+second. An input that is not connected follows its neighbour. This cost twenty minutes on 1 December.
 
-To find out whether the board accepts a key sent by the ESP32, the plan is to take the **display's place**
-on the COMM connector, keep reading through the same series resistor, and pull the white wire **low** through a
-transistor and a 1 kΩ series resistor (so that, if the board actively holds the line high, the current
-stays below 5 mA and the line simply does not move). The ESP32 would never drive the line high.
-The yellow wire will not be needed for this: it was captured during all eight keys and showed nothing.
+## The transmitter (milestone 3) — tried on one unit, on one evening
 
-This is a plan. It will be documented here, with what happened, when it has been tried.
+> **This part makes the ESP32 transmit to the fan coil's main board.** It was done once, on 1 December 2026, on
+> the one unit this project has. The board accepted two keys (fan night, fan auto), ten times out of ten.
+> Nothing else has been sent, nothing has run for longer than an evening, and no second unit has been tried.
+> The disclaimer applies in full.
+
+**The display is unplugged.** Its plug is pulled from the COMM cable (mains off first) and the tap stays on
+the cable, so the ESP32 is the only thing on the line besides the board. The free plug still carries +5 V on
+its black wire: insulate it. With the display connected this circuit cannot add a key — a key is an extra
+*high* tick in the tail, and a transistor can only pull low — and letting display and ESP32 share the line is
+the next milestone, not this one.
+
+```
+ white ─────┬────[ R1 10 kΩ ]────────────────────── GPIO34    reading, as before
+            │
+       [ R2 1.1 kΩ ]
+            │
+            C
+         ┌──┴──┐
+         │BC547│ B ────┬────[ R3 10 kΩ ]─────────── GPIO25    writing
+         └──┬──┘       │
+            E     [ R4 10 kΩ ]
+            │          │
+ red ───────┴──────────┴─────────────────────────── GND
+            the emitter goes straight to ground, no resistor
+ yellow: as before, or not connected          black (+5 V): NOWHERE
+```
+
+| part | why |
+|---|---|
+| BC547 (any small NPN) | a switch to ground. `GPIO25` high = it conducts = the white wire is pulled low. The ESP32 never drives the line high |
+| R2, 1.1 kΩ, collector to white | limits what we can draw from the board to under 5 mA whatever happens. A 1 kΩ would do; 1.1 kΩ is what was at hand |
+| R3, 10 kΩ, `GPIO25` to base | base current, about 0.25 mA |
+| R4, 10 kΩ, base to ground | keeps the transistor off while the ESP32 boots or is being flashed and the pin floats |
+| R1, 10 kΩ | the same series resistor the read-only tap uses |
+
+BC547 pinout with the flat face towards you and the legs down, left to right: collector, base, emitter.
+
+What was seen with it, on that one evening ([PROTOCOL.md](PROTOCOL.md) §13 and §14):
+
+- The 1.1 kΩ pulls the line low enough: the ESP32's own receiver reads the tail back, and the board acts on it.
+- The transistor is fast enough for 16 µs pulses: the tail on the line matches the display's within 1–4 µs.
+- **Timing is tight.** With the tail starting 5 µs late the board ignored every key, while our receiver still
+  read them correctly. The defaults in `fancoil_tx.h` are the ones that worked here; another unit, another
+  transistor or other resistor values may need the settings moved by a few microseconds. They are exposed as
+  numbers in Home Assistant so that this does not need a reflash.
+- The transmitter is **off at boot** and sends nothing until it is switched on from Home Assistant.
+
+What is not known: whether this is safe for the board in the long run; what the board does after hours or
+days without a display; anything about a second unit.
+
+A practical note: on a USB power bank the ESP32 kept disappearing from the network within a minute of
+booting — presumably the power bank switching off at low load, which nobody verified. `fancoil_tx.yaml`
+turns WiFi power saving off, and with that it stayed up. A wall charger is the better answer.

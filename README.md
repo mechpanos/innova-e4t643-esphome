@@ -1,16 +1,16 @@
 # Innova fan coil with E4T643 on-board control → ESPHome / Home Assistant
 
 Reverse-engineering the **COMM** link between the main board and the touch display of Innova fan coils
-that have **no Modbus terminals**, so that they can be read — and eventually controlled — from
-Home Assistant with an ESP32 and a handful of passive parts.
+that have **no Modbus terminals**, so that they can be read — and controlled — from Home Assistant with an
+ESP32 and a handful of cheap parts.
 
-> **Status — milestone 2 reached on 25 November 2026: reading works and the key dictionary is complete.**
-> An ESP32 running ESPHome decodes the line and publishes room temperature, fan speed, the
-> heating/cooling symbols and every key touch to Home Assistant. All eight keys are now known, along with
-> what the board sends while the display is off and what "automatic changeover" looks like. The second
-> signal wire (yellow) was captured during every key and carries none of them. Since 26 November the
-> firmware here knows all of that too (milestone 2b), plus an experimental guess of whether the fan is running.
-> **Writing (control) has not been attempted yet.** Nothing has ever been transmitted to the board.
+> **Status — milestone 3 reached on 1 December 2026: the board accepts a key sent by the ESP32.**
+> Reading has worked since 25 November: an ESP32 running ESPHome decodes the line and publishes room
+> temperature, fan speed, the heating/cooling symbols and every key touch to Home Assistant, and all eight
+> keys are known. On 1 December the display was unplugged and the ESP32 took its place on the line with one
+> transistor: the board changed fan speed to **night** and back to **auto** on command, **10 times out of 10**.
+> **That is all that has been written so far**: two of the eight keys, one unit, one evening, display unplugged.
+> The setpoint has not been changed from the ESP32 yet, and display and ESP32 do not yet share the line.
 
 This is a work log published while the work is still going on. It is updated at every milestone.
 It is not affiliated with or endorsed by Innova.
@@ -48,10 +48,10 @@ state; the physical touch panel keeps working; and the panel shows whatever was 
 not a state of its own.
 
 And we want to get there **in a way anyone can repeat**: by sitting on the COMM cable between board and
-display with an ESP32, a cable and a few resistors — no soldering on the fan coil's board, no change to
-its firmware.
+display with an ESP32, a cable, a transistor and a few resistors — no soldering on the fan coil's board, no
+change to its firmware.
 
-## What works today (read only)
+## What works today: reading
 
 `esphome/fancoil.yaml` listens to one wire and gives Home Assistant:
 
@@ -63,15 +63,16 @@ its firmware.
 | Heating symbol, Cooling symbol | off / on / blinking | blinking = the unit wants to run but the water is not hot (or cold) enough |
 | Mode (last shown) | heating / cooling / automatic changeover | when the demand is satisfied both symbols are off and the frame does not say which mode is selected. While the mode key is held for 10 s it passes through the other mode first |
 | Display shows | room temperature / setpoint / off | |
-| Unit on | on or off with the on/off key | from whether the frames arrive whole or split in two (PROTOCOL §11); decided after three frames. Checked on a PC against the recordings, not yet on the live unit |
+| Unit on | on or off with the on/off key | from whether the frames arrive whole or split in two (PROTOCOL §11); decided after three frames. Seen working on the unit on 26 November, four times |
 | Key | which of the 8 keys is being touched right now | |
 | Fan running (experimental) | a guess from the yellow wire | optional wire. More than 100 ms of activity per second for 2 s = running, less than 50 ms for 3 s = stopped. One unit, one evening, and a contradiction still open (PROTOCOL §10) |
-| Bit 29 (unknown indication) | 0 or 1 | goes to 1 when the unit is switched on with its key, back to 0 at the first setpoint change; what it shows is not known |
+| Bit 29 (unknown indication) | 0 or 1 | goes to 1 when the unit is switched on with its key, back to 0 at the first setpoint change (six times each way). Nothing visible on the display changes with it; what it is for is not known |
 | Yellow bursts per second, Yellow activity (ms per second) | activity on the yellow wire, means over the last minute | optional wire; about 104 bursts and 17–30 ms at rest, 280–400 bursts and 220–270 ms while the fan motor runs |
 | Memory recording | state of the on-board recorder (button "Record to memory") | both wires with millisecond timestamps; about 22 s, or about 4 s once the fan starts |
 | diagnostics | frames per second, unparsed bursts, line alive, last frame in hex | |
 
-The firmware only listens. The input pin it uses cannot drive a line.
+`fancoil.yaml` only listens. The input pin it uses cannot drive a line. It also reads the unit when the
+display is unplugged (the frames then have no tail).
 
 ![The fan coil's sensors in Home Assistant](docs/images/home-assistant-sensors.png)
 
@@ -101,11 +102,44 @@ Checks behind this claim:
   after the display goes dark on the line and "on" 0.06 s after it comes back, names the on/off key and
   automatic changeover, and gives no false "off" in the 75,215 frames of the other captures. On the ESP32
   it reads 31.4 frames per second with no unparsed bursts.
-- **Not yet exercised on the live unit with the 2b build:** switching off and on, automatic changeover,
-  and a fan start. Those have only passed on the PC, against the real bursts.
+- Switching off and on was then exercised on the unit (26 November, four times): "off" 1–2 s after the key
+  appears on the line, "on" 2–3 s after the second hold.
+- **Not yet exercised on the live unit:** automatic changeover. And "Fan running" has still not been compared
+  with what a person hears.
 
 Not yet checked: behaviour over many hours, and more than one physical unit. Everything here comes from
 **one fan coil**.
+
+## What works today: writing (experimental)
+
+`esphome/fancoil_tx.yaml` is the same firmware plus a transmitter. With the **display unplugged**, it makes
+the part of the frame the display used to make — the tail — and can put a key into it.
+
+| Entity | What it does |
+|---|---|
+| TX send fan night, TX send fan auto | send that key for 16 frames (0.5 s). **These two are the ones that have been tried**: the board changed speed 10 times out of 10 |
+| TX send fan low / fan high / plus / minus / mode / on-off | the same for the other six keys. **Never sent to a board** |
+| TX key length (frames) | how long a press lasts; mode and on/off need about 50 frames (1.6 s) |
+| TX idle tail on every frame | sends the idle tail the display would send. Not needed for a key to be accepted |
+| TX stop | stops everything |
+| Tail on the line | what the receiver sees after the 56 bits: none / idle / key or other |
+| TX status | what was sent in the last 5 s and how many frames it failed to lock onto |
+| TX tail start, TX low before the start pulse, TX release earlier, TX pull earlier, TX hold low after a key | timing, in microseconds, adjustable without reflashing |
+
+What the evening of 1 December showed ([PROTOCOL.md](docs/PROTOCOL.md) §13–14):
+
+- Without the display the board keeps sending the same frames, with no tail, and the line still idles high.
+  The tail was made entirely by the display.
+- With the ESP32's tail falling 910 µs after the start of the data — where the display puts it — the board
+  accepted fan night and fan auto **10 times out of 10**, reacting in the 4th to 7th frame as it does with the
+  real display.
+- With the tail **5 µs later** it accepted none (0 of 5), although the ESP32's own receiver read every one of
+  those keys back correctly. Reading your own transmission back proves nothing; only the board's reaction does.
+- The transmitter is off at boot and sends only on command.
+
+What it did **not** show: the other six keys; the setpoint; keys that must be held; more than one evening;
+a second unit; what the board does after days without a display. And this is not yet the goal: with the
+display unplugged there is no touch panel. Putting both on the line is the next milestone.
 
 ## How the link works, briefly
 
@@ -120,7 +154,7 @@ The white wire carries one frame 31 times a second. It is **not** a UART.
 - The 56 bits are a picture of the display: three 7-segment digits, four fan-speed indicators, a heating
   and a cooling symbol, and a flag saying whether the digits are room temperature or setpoint.
 - A key touch shows up in the **tail**, before the data bits react. Each of the eight keys has its own
-  tail. That tail is what we will try to reproduce in order to "press keys" from Home Assistant.
+  tail. The tail is made by the display; an ESP32 that makes the same tail "presses keys" (tried for two).
 - Some keys act only when held: mode after 1.56 s (heat ↔ cool) and after 10.0 s (automatic changeover on or
   off), on/off after 1.55 s. A bridge will have to hold a tail for hundreds of frames, not just a few.
 - The **yellow** wire does not take part: its activity is the same with and without a key. It gets about
@@ -134,32 +168,33 @@ Full details, evidence and open questions: **[docs/PROTOCOL.md](docs/PROTOCOL.md
 |---|---|---|
 | 1 | Read the line with ESPHome into Home Assistant | ✅ 25 Nov 2026 |
 | 2 | Complete the key dictionary (the on/off key, the long press of the mode key, the frame while the display is off) | ✅ 25 Nov 2026 — the bits of the display-off frame are inferred, not measured |
-| 2b | Firmware catches up: display off, automatic changeover, the on/off key by name, bit 29, an experimental "fan running" | ✅ 26 Nov 2026 — runs on the unit; the new states were checked on a PC against the recordings, not yet live |
-| 3 | Prove that the board accepts a key tail sent by the ESP32 | open — **the big unknown** |
-| 4 | Bridge: ESP32 between board and display, both keep working | open |
+| 2b | Firmware catches up: display off, automatic changeover, the on/off key by name, bit 29, an experimental "fan running" | ✅ 26 Nov 2026 — runs on the unit; switching off and on was then seen live, automatic changeover not yet |
+| 3 | Prove that the board accepts a key tail sent by the ESP32 | ✅ 1 Dec 2026 — fan night and fan auto, 10 of 10, display unplugged. The other six keys and the held keys: not tried |
+| 3b | Send the remaining keys (fan low, fan high, `+`, `−`, mode, on/off), including the ones that must be held | open |
+| 4 | Bridge: ESP32 between board and display, both keep working | open — the display's tail has to pass through the ESP32, because a key is an extra *high* tick that cannot be added to a line the display is holding low |
 | 5 | A proper `climate` entity in Home Assistant | open |
 | 6 | Repeat on more units | open |
 
-If milestone 3 fails, the fallback is the microcontroller's UART (the unit shows a Modbus address item in
-its service menu, but the RS485 parts are not fitted). That route needs soldering, which is exactly what
-this project tries to avoid.
+The fallback that was kept in reserve in case milestone 3 failed — the microcontroller's UART, which needs
+soldering — is not needed for now.
 
 ## Repository layout
 
 | Path | What |
 |---|---|
 | `esphome/fancoil.yaml`, `fancoil_decode.h` | the read-only firmware, with raw logging of either wire and a recorder for both |
+| `esphome/fancoil_tx.yaml`, `fancoil_tx.h` | the same plus the tail transmitter (milestone 3). **Writes to the board.** Experimental |
 | `esphome/raw_capture.yaml` | firmware that only logs raw pulse durations |
-| `tools/` | Python tools that read those logs: frame parser, timeline, key dictionary, per-touch timing, symbol timeline, memory-recording reader, decoder test |
+| `tools/` | Python tools that read those logs: frame parser, timeline, key dictionary, per-touch timing, symbol timeline, memory-recording reader, decoder test, transmitter test, and a timeline of the transmitter captures |
 | `captures/` | the raw captures everything here is derived from |
 | `docs/PROTOCOL.md` | what is known about the link, with the evidence for each claim |
-| `docs/HARDWARE.md` | wiring of the read-only tap, wire colours, safety |
+| `docs/HARDWARE.md` | wiring of the read-only tap and of the transmitter, wire colours, safety |
 | `docs/JOURNEY.md` | how we got here, including two weeks of a wrong model and what overturned it |
 
 ## Try it
 
-You need an ESP32 dev board, a resistor (two if you also tap the yellow wire) and access to the COMM cable.
-Read **[docs/HARDWARE.md](docs/HARDWARE.md)** first: the line is 5 V logic, and on this cable the
+To **read**, you need an ESP32 dev board, a resistor (two if you also tap the yellow wire) and access to the
+COMM cable. Read **[docs/HARDWARE.md](docs/HARDWARE.md)** first: the line is 5 V logic, and on this cable the
 **red wire is ground and the black wire is +5 V**.
 
 ```bash
@@ -167,6 +202,10 @@ cd esphome
 cp secrets.yaml.example secrets.yaml      # then edit it
 esphome run fancoil.yaml
 ```
+
+To **write** — experimental, see above and the disclaimer — you add one NPN transistor and three resistors
+(HARDWARE.md, "The transmitter"), unplug the display, and flash `fancoil_tx.yaml` instead. Start with
+`fancoil.yaml` and make sure reading is solid first.
 
 Without any hardware you can still explore the captures:
 
@@ -176,6 +215,8 @@ python3 tools/presses.py  captures/2026-11-25_keys_part*.log.gz
 python3 tools/symbols.py  captures/2026-11-25_keys_part2.log.gz
 python3 tools/rec.py      captures/2026-11-25_recordings_keys.log.gz --frames   # all 8 keys, white and yellow together
 python3 tools/test_decoder.py captures/*.log.gz
+python3 tools/tx_timeline.py captures/2026-12-01_tx_keys.log.gz              # keys sent by the ESP32: which ones the board accepted
+python3 tools/test_tx.py     captures/2026-12-01_no_display.log.gz           # the transmitter's tail, checked on a PC
 ```
 
 ## How you can help
@@ -185,9 +226,11 @@ python3 tools/test_decoder.py captures/*.log.gz
   produces it; please open an issue.
 - **Do you recognise the frame format** — sync `01010101`, 56 bits, a reply tail on the same wire, a
   16-bit linear check field that is not a plain CRC? It may be a known display-driver or vendor protocol.
-- **Do you know what the panel shows right after it is switched on?** One bit of the frame (bit 29) flips when
-  the unit is switched on with its on/off key and flips back at the first setpoint change. We do not know
-  which element of the display it is.
+- **Do you know what bit 29 is for?** It flips when the unit is switched on with its on/off key and flips back
+  at the first setpoint change. Nothing visible on the display changes with it.
+- **Can you repeat milestone 3 on your unit?** Whether the timing that worked here (the tail falling 910 µs after
+  the start of the data, with a 5 µs margin on at least one side) holds on a second board is the most useful
+  thing anyone could tell us now.
 - **A different Innova control without Modbus terminals?** The approach should carry over; the bit map
   probably will not.
 
@@ -219,8 +262,10 @@ Innova. Product and model names are used only to identify the equipment the note
   own unit: voltages, wire colours, pin order, and whether what you are about to do is suitable, safe,
   lawful and compatible with your warranty.
 
-So far the project has only listened to the line. When it starts transmitting, the documents will say
-exactly what was tried and what happened — and the same disclaimer will apply, more so.
+Since 1 December 2026 the project also **transmits** to the board (`esphome/fancoil_tx.yaml`). The documents
+say exactly what was tried and what happened: two keys, one unit, one evening. Everything above applies to
+that more than to anything else here. A firmware that presses keys on a heating appliance can switch it on,
+off, or to a mode you did not intend, when nobody is there to see it.
 
 ## License
 

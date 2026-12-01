@@ -5,6 +5,9 @@ taken with an ESP32 (RMT, 1 µs resolution): the **white** wire through a 10 kΩ
 and, in the files of the evening of 25 November, also the **yellow** wire through a second 10 kΩ on GPIO35.
 (Until 26 November this file said "1 kΩ / 1.5 kΩ divider". That was a plan that was never built; see docs/HARDWARE.md.)
 
+The files of 1 December were taken **with the display unplugged**, and two of them while the ESP32 was
+transmitting through a transistor (docs/HARDWARE.md, "The transmitter").
+
 There are three kinds of file. Every line is an ESPHome log line and nothing else.
 
 ## 1. Raw dumps of the white wire (`remote.raw`)
@@ -87,6 +90,25 @@ on the ESP32 at the same time; these are the key touches it reported, with the o
 | 22:49:00–04 | `−` down to **22** (heating symbol goes out 22:49:08) | **one click**, fan stops |
 | 22:50:53–56 | `+` up to **24** | nothing (the room was at 24 by then) |
 
+## 4. The display unplugged, and the ESP32 transmitting (1 December 2026)
+
+Raw dumps of the white wire only. In all three the display's plug is pulled from the COMM cable.
+
+| file | when | what is on the line |
+|---|---|---|
+| `2026-12-01_no_display.log.gz` | 21:42:41–21:45:10 | the board alone. 4,694 frames, none with a tail. From 21:45:00 a separate short low pulse after almost every frame |
+| `2026-12-01_tx_idle_tail.log.gz` | 22:35:33–22:39:31, with a gap 22:36:48–22:37:42 | 22:35:33 nothing sent (baseline) · 22:36:05–22:36:20 the ESP32 sends the idle tail · 22:37:42 on, idle tail again · 22:37:50 one key, **fan night**, with the first timing settings: the board does not react |
+| `2026-12-01_tx_keys.log.gz` | 22:41:54–22:44:03 | ten key presses, fan night and fan auto, with two timing settings; idle tail around them until 22:43:43, none after. Eight are accepted, two are not. (The tool shows two of the presses in pieces, where a frame in the middle was not readable.) |
+
+What the ESP32 was told to send, and when, is in the table of docs/PROTOCOL.md §14. Nobody touched the unit:
+the keys were sent over the network, and "accepted" is read from the board's own frames in the same capture.
+
+```bash
+python3 tools/tx_timeline.py captures/2026-12-01_tx_keys.log.gz            # one line per key press: where the tail sat, whether the board reacted
+python3 tools/tx_timeline.py captures/2026-12-01_tx_idle_tail.log.gz --runs
+python3 tools/test_tx.py     captures/2026-12-01_no_display.log.gz         # the transmitter's tail laid over real frames without a tail, on a PC
+```
+
 ## What was done at the unit — the ground truth
 
 This is what the owner reported doing and seeing, in the order it was done. The line agrees with it step by step
@@ -120,4 +142,6 @@ python3 tools/symbols.py  captures/2026-11-25_keys_part2.log.gz      # setpoint,
 python3 tools/test_decoder.py --quiet captures/*.log.gz              # firmware decoder vs reference parser (raw dumps and memory recordings)
 python3 tools/test_decoder.py captures/2026-11-25_recordings_keys.log.gz   # what the firmware publishes for the seven recordings: on/off, unit OFF/on, automatic changeover, bit 29
 python3 tools/rec.py      captures/2026-11-25_recordings_keys.log.gz   # the seven recordings; add --frames for every frame
+python3 tools/test_decoder.py captures/2026-12-01_no_display.log.gz    # 4,694 frames without a tail: room 23.0 then 23.1, fan auto, tail "none"
+python3 tools/tx_timeline.py  captures/2026-12-01_tx_keys.log.gz       # ten of the key presses of PROTOCOL section 14
 ```

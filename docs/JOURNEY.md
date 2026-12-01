@@ -165,6 +165,46 @@ What is **not** known: none of the new states has been watched on the live unit 
 minutes after the flash the heating symbol was lit while the yellow wire was quiet — the same picture as the
 one recording that does not fit — with nobody there to listen.
 
+## 1 December — the display comes out, and the first key goes in (milestone 3)
+
+The question the whole project hung on was whether the board would accept a key from anything but its own
+display. The plan was two steps, each with its outcomes written down beforehand: first unplug the display and
+only listen, then send.
+
+**Listening.** With the display unplugged the board kept sending its frames as if nothing had happened —
+same rate, valid picture, the room temperature ticking from 23.0 to 23.1 — and after the 56 bits there was
+nothing. No tail. So the tail had been the display's all along, whole, and the ESP32 would have to make all
+of it rather than nudge something the board started. Of the four outcomes on the list this was the first and
+the most convenient.
+
+**The firmware** was written that evening: an interrupt on the first edge of each frame, the rest of the
+frame spent busy-waiting on the processor's cycle counter, the tail as a table of times from the start of the
+data. Before it went anywhere near the unit it was run on a PC: its tail laid over 4,694 real tail-less
+frames and fed to the decoder that reads the real display. All nine patterns came back right.
+
+**Twenty minutes lost to a wire.** After the flash the line showed no frames at all, only a 50 µs rhythm
+that belongs to the yellow wire. The suspects were the new firmware, the new transistor, the board giving up
+after an hour without a display. It was a loose contact: an input that is connected to nothing follows its
+neighbour. For fifteen seconds the frames came back, then went again — which settled it.
+
+**The first sends failed, and the check said they had not.** With the tail on the line, the ESP32's own
+receiver read "idle tail" on every frame and then "fan night" for sixteen frames. The board did nothing.
+Measured against the display's tail from six days earlier, ours started 5 µs late. Moved 5 µs earlier, the
+same key changed the fan speed in the fifth frame — and then every time: night, auto, night, auto, ten out of
+ten at the display's position, none out of five at 5 µs late. The check that had been built into the
+experiment — "our decoder reads it back" — had passed every one of the failures.
+
+There was a quieter surprise that same hour: the owner had found the new buttons in Home Assistant and
+pressed two of them while the contact was still loose, and two more once it was back. The transmitter held
+the last of the first two until frames returned and then sent it; three keys went out in all. They went out
+with the first timing, so the board ignored them — which is the only reason nothing moved. A transmitter
+that holds a key until the line comes back is not what anyone wants on a heating appliance. The firmware here now
+cancels a key that could not be sent within its own length plus 1.5 s (written after the fact; compiled, not yet
+run on the unit).
+
+What is **not** known is most of it: six of the eight keys, the setpoint, the keys that must be held, a
+second evening, a second unit. And the goal is not reached — with the display unplugged there is no panel.
+
 ## What was overturned — so nobody looks for it again
 
 | claim | what overturned it |
@@ -186,6 +226,10 @@ one recording that does not fit — with nobody there to listen.
 | ~~the fan-speed bit changes 0.1 s after the touch~~ (as a general rule) | per key, 11 touches: auto and night at once, high and low when the finger leaves |
 | ~~the tap is a 1 kΩ / 1.5 kΩ divider~~ (in these documents until 26 November) | the owner: one 10 kΩ in series per wire. The divider was a plan that was written down as if it had been built; with it falls "the line tolerated a 2.5 kΩ load" |
 | ~~the serial port is why lines get lost with two raw dumps~~ | with the serial port off it was worse; the network path was the limit |
+| ~~the pre-pulse depends on the image being sent, with one frame of delay~~ (in PROTOCOL.md until 1 December) | it comes in runs of hundreds or thousands of frames across unchanged images, on a grid of 375 frames while nothing is touched. No rule found yet |
+| ~~the board may be making part of the tail~~ / ~~who drives the tail is unknown~~ | display unplugged: 4,694 frames, no tail in any |
+| ~~if our own receiver reads the tail back correctly, the tail is right~~ | 5 keys read back correctly and ignored by the board, with the tail 5 µs late |
+| ~~the new firmware (or the transistor, or the board) broke the reading after the flash~~ | a loose white wire; the input was following the yellow one |
 
 ## How we work now
 
@@ -197,6 +241,9 @@ one recording that does not fit — with nobody there to listen.
 - **Every claim carries its evidence** — seen by eye, on the line, in the manual, or inferred.
 - **Know what a number is before quoting it.** A mean over a minute is not an instant, and a log that drops
   lines under load undercounts exactly the interesting part.
+- **A check must test the thing itself.** Reading our own transmission back compared our transmitter with
+  our receiver, not with the board. It passed every key the board ignored. The only check that counts is the
+  board's own frames changing.
 - **A plan is not a record.** A drawing of what should be built is not evidence of what was built. This
   project's own hardware page described a divider that never existed, until the owner said "I do not have
   that resistor".

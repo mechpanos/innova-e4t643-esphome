@@ -44,7 +44,7 @@ def load_bursts(path, with_time=False, tag="remote.raw"):
 
 def parse(b):
     """Burst -> (pre-pulse in ticks, 56 data bits as a '0'/'1' string, tail as intervals in ticks) or None."""
-    if not (900 <= sum(abs(x) for x in b) <= 2200) or b[0] > 0: return None
+    if not (700 <= sum(abs(x) for x in b) <= 2200) or b[0] > 0: return None    # 700: a frame without a tail (PROTOCOL section 13)
     edges, t = [0.0], 0.0
     for x in b: t += abs(x); edges.append(t)
     # ANCHOR AT THE START OF THE BURST.
@@ -63,7 +63,12 @@ def parse(b):
     t0 = edges[start + 8] if one(last) else edges[start + 7] + TICK
     # length check: ~37 ticks remain after the 56 bits when idle. While a key is touched
     # the tail changes and the capture ends earlier or later (31 to 45 ticks seen).
-    if not (24 <= (edges[-1] - t0) / TICK - NDATA <= 48): return None
+    # WITHOUT THE DISPLAY on the line (1 Dec 2026) there is no tail: the burst ends at the last low data bit.
+    # Such a burst is accepted, with an empty tail.
+    extra = (edges[-1] - t0) / TICK - NDATA
+    if extra < 4:
+        if extra < -20: return None
+    elif not (24 <= extra <= 48): return None
     bits = ["1"] * NDATA
     i = start + 7
     while i < len(b):

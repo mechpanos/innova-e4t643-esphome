@@ -1,8 +1,9 @@
 # The COMM link — what is known
 
-State: 25 November 2026, evening (milestone 2). Everything below comes from **one** fan coil (board
-`INN-FR-B20 · N276620D`, control E4T643, display `INN-FR-DU4-A`) and from listening only. Nothing has been
-transmitted.
+State: 1 December 2026 (milestone 3). Everything below comes from **one** fan coil (board
+`INN-FR-B20 · N276620D`, control E4T643, display `INN-FR-DU4-A`). Sections 1–12 come from listening only, with
+the display connected. Section 13 is the line with the display unplugged, and section 14 is the first time
+anything was transmitted: on 1 December the board accepted two keys sent by an ESP32.
 
 Each claim carries its evidence:
 
@@ -56,14 +57,45 @@ The same state produces the same frame: an image captured on 24 November reappea
 25 November **[line]**.
 
 The different phase and jitter of the tail say it runs from **another clock** than the 56 data bits.
-The natural reading is that the board sends the data and the display answers in the tail **[inferred]**;
-who electrically drives the line during each tick of the tail has not been measured **[unknown]**.
+The board sends the data and **the display makes the whole tail**: with the display unplugged the frame ends
+after the 56 bits and the line stays high (§13) **[line]**.
+
+Where the display puts its tail, measured from the start of the data (D = one tick after the rising edge that
+ends the sync), over 69,036 idle frames of 25 November **[line]**:
+
+| edge | time from D | how constant |
+|---|---|---|
+| the line falls (start of the long low) | **910 µs** = 56 ticks + 20 µs | 97% of the frames within ±2 µs |
+| the start pulse rises | **1,020 µs** | 76% at 1,020; about one frame in five some 11 µs later, and then everything after it is later too |
+| after that | one tick per element: `H1 L2 H1 L13 H6 L5` measures 16, 31, 16, 206, 96, 79 µs | |
+
+The "slip by one whole tick in ~25% of the frames" in the table above is that second line: the falling edge
+stays put, the start pulse comes 11 µs late.
 
 ### The pre-pulse
 
-Before the sync there is sometimes a low pulse of 2 or 3 ticks. Whether it is present depends on the
-image being sent, with one frame of delay, and its width is not constant. No rule found; who produces
-it is **[unknown]**. The parser simply accepts 0, 2 or 3.
+Before the sync there is sometimes a low pulse of 2 or 3 ticks, followed by one tick high. The parser
+simply accepts 0, 2 or 3. **The board produces it**: it is there with the display unplugged **[line]**.
+
+An earlier version of this section said its presence "depends on the image being sent, with one frame of
+delay". That was wrong. What the captures show **[line]**:
+
+- It comes in **runs**: hundreds or thousands of frames in a row with no pre-pulse, then a run with one (2 ticks
+  in about nine frames out of ten, 3 in the rest). In the 69,575 frames of the morning of 25 November the state
+  changed 104 times: 5 in the first capture and 99 in the second, which contains the key session.
+- While nobody touched anything, the runs were 5,625, 2,625, 4,875, 5,624, 1,875, 2,250, 750, 1,125 and 1,125
+  frames long — every one a multiple of **375 frames** (11.9 s) to within one frame — and the image did not
+  change across the change of state.
+- On 1 December, with keys sent by the ESP32, the pre-pulse was **present** while the board sent the setpoint
+  (bit 36 = 1) in 3,062 of 3,066 frames, starting a frame or two after the key was accepted, and **absent**
+  once the display went back to room temperature (3 times out of 3). With the real display on 25 November that
+  is **not** a rule: 1,917 of the 7,511 frames that carried the setpoint in the second capture had no
+  pre-pulse, and of its 99 changes of state only 7 came next to a change of bit 36.
+- With the display unplugged and no tail on the line it was present in every one of 4,694 frames; fifty minutes
+  later, still with no tail on the line, it was absent for 9 s and then for 83 s. So it is not simply "a tail
+  was received".
+
+What it means is **[unknown]**.
 
 ## 3. The 56 data bits
 
@@ -142,7 +174,8 @@ Mean durations in microseconds for each element are in [`tools/key_tails.json`](
 - The tail begins with a long low period of 6 to 8 ticks (this is the part that slips); the table starts
   after it.
 - "Then low": after a key tail the line stays low for at least 300 µs — the capture's idle limit, so we
-  know "at least", not how long. After the idle tail it returns high at once.
+  know "at least", not how long. After the idle tail it returns high at once. (When the ESP32 sent keys it
+  held the line low for 400 µs after the tail, and the board accepted them — §14.)
 - The continuation differs per key and looks like a check field. It has not been analysed.
 - The names come from what the board did next and from the person pressing the keys **[seen]**.
 
@@ -260,10 +293,14 @@ If you recognise it, please open an issue. The 49 images can be regenerated from
 
 ## 8. Things we do not know
 
-- Whether the board **accepts** a tail sent by something other than the display. This is the whole next phase.
-- Who drives the line electrically during the tail, and whether the line is open-drain with a pull-up.
-- The rule of the check field, of the tail continuation and of the pre-pulse.
-- What bit 29 shows on the display (§12).
+- ~~Whether the board accepts a tail sent by something other than the display.~~ It does, for the two keys
+  tried (§14). Whether it does for the other six, and for the keys that must be held, is open.
+- ~~Who drives the line during the tail.~~ The display, all of it (§13). Whether the board's output is
+  open-drain with a pull-up has not been measured; a transistor pulling low through 1.1 kΩ was enough.
+- Why a tail that falls 5 µs late is ignored (§14), and how wide the window is.
+- The rule of the check field and of the tail continuation, and what the pre-pulse means (§2).
+- The short low pulse the board sends 1,472 µs after the start of the data when there is no display (§13).
+- What bit 29 is for. Nothing visible on the display changes with it (§12).
 - The two images around switching the display off and on that the parser does not read (§11).
 - The on and off thresholds of the symbols, and the shortest hold of the on/off key.
 - Why the high and low keys act on release while auto and night act at once.
@@ -385,7 +422,8 @@ and 43 µs with the display off. Only the big jump (burst rate and total activit
   recordings on a PC, "off" comes 0.07 s after the line goes dark and "on" 0.06 s after it returns; in the
   75,215 frames of the other captures it never says "off". While off, a key is accepted only if its tail is
   one of the eight known ones, because the position of the tail in the long burst is an estimate.
-  **Not yet seen working on the live unit.**
+  **Seen working on the live unit on 26 November**, four times: "off" 1–2 s after the on/off key appeared on the
+  line, "on" 2–3 s after the second hold (from the entity history in Home Assistant, not a raw capture).
 
 ## 12. Bit 29
 
@@ -401,5 +439,119 @@ It was 0 in every image up to the evening of 25 November — 75,215 frames — a
 
 - **The rule as observed, twice each way:** it becomes 1 when the unit is switched on with its key, and returns
   to 0 at the first change of the setpoint.
-- With "0 = lit" something would be missing from the display between switching on and the first setpoint
-  change. The owner could not identify it **[unknown]**.
+- **Repeated on 26–28 November**, from the entity history in Home Assistant (1 s resolution, no raw capture of
+  those moments): four more switch-ons, each giving 1 in the same second; four more returns to 0, each in the
+  same second as the first *change of value* of the setpoint. With the evening of 25 November that makes six and
+  six. Six touches of fan-speed keys, a first `+` or `−` that only shows the setpoint (twice), and time (28
+  minutes with the heating symbol lit, 5.5 hours without demand) did not clear it; nothing but switching on set it.
+- **Nothing visible changes on the display** with bit 29 in either state **[seen]** — the owner looked for it.
+  So it is not an indication the user can see. Whether there is an LED at that position at all is not known;
+  nobody has looked at the display board lit with the cover off. What is left is the behaviour: a flag saying
+  "switched on, and the setpoint has not been changed since".
+- On 1 December it was also 1 after the unit had been off at the mains (to unplug the display) — with the
+  caveat that we do not know whether the unit was on or off at its key when the power was cut.
+- Still open: whether it also clears when the room reaches the setpoint by itself (the owner's impression; the
+  history contains no case that tests it), and whether the mode key clears it.
+
+## 13. Without the display (1 December 2026)
+
+The display's plug was pulled from the COMM cable; the tap on the cable stayed, so the ESP32 kept listening.
+`captures/2026-12-01_no_display.log.gz`, 149.4 s **[line]**:
+
+| | without the display | with the display |
+|---|---|---|
+| frames per second | 31.42 (4,694 frames) | 31.3 |
+| each burst begins with | low — every one | low |
+| pre-pulse | 2 ticks: 4,279, 3 ticks: 415, none: 0 | none in about half the frames |
+| after the 56 bits | **nothing** — the line stays high | the tail |
+| length of the burst | about 1,021 µs (64 ticks) | about 1,590 µs (100 ticks) |
+| the image | valid: `80 61 49 7E 03 CE 27` = 23.0, heating symbol, fan auto; then 23.1 | |
+
+- **The board keeps sending normal frames without the display**, at the same rate, with a valid image that
+  follows the room temperature. It did not stop and showed no error in the 149 s captured, and it was still
+  sending them fifty minutes later.
+- **There is no tail.** The burst ends at the last low data bit and the line does not go low again. So the
+  tail was made by the display — the first of four outcomes that had been written down before the test.
+- **The line idles high without the display** as far as a digital input can tell (every burst starts low and
+  ends after 300 µs of no change, exactly as before). No pull-up had to be added.
+- A decoder that insists on a tail rejects all of these frames; `fancoil_decode.h` now accepts them (`no_tail`).
+- **A short low pulse, alone.** From 139 s into the capture, almost every frame (299 of 314) is followed by a
+  separate low pulse of 8–10 µs; in the 4,380 frames before that there was none. Fifty minutes later, still
+  without a display, it was there again once per frame. When the ESP32 later sent an idle tail (§14), the same pulse
+  appeared right after it in about one frame in five: it starts **1,472 µs** after the start of the data (within
+  1 µs) and lasts 9 µs. With the real display it shows in 3 of 46,989 frames. Meaning **[unknown]**.
+- **The yellow wire changed.** For one minute during the capture it gave 31.4 bursts a second — the frame
+  rate — and 50 ms high per second, where at rest it had always given about 103 bursts and 6–30 ms. (From the
+  firmware's one-minute means; the yellow wire was not captured raw that evening.) No interpretation offered.
+- Not tested: switching the unit off with its key while the display is unplugged. The firmware has a rule
+  for it (a shorter long burst, no tail) that has never seen such a frame.
+
+## 14. Writing: keys sent by the ESP32 (1 December 2026)
+
+**This is the first time anything was transmitted to the board.** The display stayed unplugged. An ESP32
+pulled the white wire low through a BC547 and 1.1 kΩ ([HARDWARE.md](HARDWARE.md)), making the tail the display
+used to make: `esphome/fancoil_tx.yaml`. Captures: `2026-12-01_tx_idle_tail.log.gz`, `2026-12-01_tx_keys.log.gz`;
+`python3 tools/tx_timeline.py` prints the table below from them.
+
+### The idle tail
+
+With the transmitter sending the idle tail after every frame **[line]**: the ESP32's own receiver read an idle
+tail on every frame (158 and 155 in two 5-second windows, none unparsed). Our tail against the display's, in
+µs from D (medians):
+
+| | falls | start pulse rises | then |
+|---|---|---|---|
+| the display (25 Nov) | 910 | 1,020 | `H16 L31 H16 L206 H96 L79` |
+| the ESP32, first settings | 915 | 1,023 | `H17 L31 H17 L205 H97 L80` |
+| the ESP32, corrected settings | 910 | 1,019 | `H18 L30 H18 L204 H98 L83` |
+
+The high pulses come out 1–2 µs longer than the display's and the lows as much shorter. That did not matter.
+
+### The keys
+
+Each press is 16 frames (0.5 s) of the key's tail. "Reacted" means the board's own 56 bits changed fan speed.
+
+| time | key sent | tail falls / start pulse rises (µs from D) | idle tail around it | our receiver read | the board |
+|---|---|---|---|---|---|
+| 22:37:50 | fan night | **915** / 1,023 | yes | fan night, 16 frames | **nothing** |
+| 22:42:00 | fan night | **910** / 1,019 | yes | fan night | auto → **night**, in frame 5 of the press |
+| 22:42:24 | fan auto | 910 / 1,019 | yes | fan auto | night → **auto**, frame 4 |
+| 22:42:51 | fan night | **915** / 1,023 | yes | fan night | **nothing** |
+| 22:42:56 | fan night | 910 / 1,020 | yes | fan night | auto → **night**, frame 5 |
+| 22:43:02 | fan auto | 910 / 1,019 | yes | fan auto | night → **auto**, frame 5 |
+| 22:43:09 | fan night | **915** / 1,022 | yes | fan night | **nothing** |
+| 22:43:15 | fan night | 910 / 1,019 | yes | fan night | auto → **night**, frame 4 |
+| 22:43:21 | fan auto | 910 / 1,019 | yes | fan auto | night → **auto**, frame 4 |
+| 22:43:50 | fan night | 910 / 1,019 | **no** | fan night | auto → **night**, frame 6 |
+| 22:43:57 | fan auto | 910 / 1,019 | **no** | fan auto | night → **auto**, frame 7 |
+
+After reflashing with the corrected settings as defaults, two more presses with nothing adjusted by hand: fan
+night and fan auto, both accepted. (Captured, but not included here.)
+
+- **The board accepts keys from the ESP32: 10 of 10 with the tail falling 910 µs after the start of the data.**
+  It reacts in the 4th to 7th frame of the press; with the real display it was 3 to 7 frames.
+- **With the tail falling 5 µs later it accepted none: 0 of 3 in the captures**, and 0 of 2 more for presses the
+  owner made from Home Assistant a few minutes earlier with the same first settings (fan night and fan high;
+  not captured raw, so where their tail fell is taken from the settings, not measured). In all five, our own
+  receiver read the key correctly.
+- An idle tail before and after the key is not needed. Releasing the line 1 µs earlier or not made no difference.
+- After every accepted key the board did what it does when the real panel is touched: it sent the setpoint
+  (bit 36 = 1) for about 20 s. On this evening the pre-pulse was present while it did (§2).
+- **The lesson:** "our receiver reads it back correctly" is not evidence that the board accepts it. The only
+  valid check is a change in the board's own 56 bits.
+
+### What has NOT been tried
+
+- The other six keys: fan low, fan high, `+`, `−`, mode, on/off. The setpoint has never been changed from the ESP32.
+- Keys that must be held (mode 1.56 s and 10 s, on/off 1.55 s). The transmitter can hold a tail for up to 400 frames.
+- Any tail position other than 910 and 915 µs, any hold after the key other than 400 µs.
+- The display and the ESP32 on the line together. With the display connected this transmitter cannot add a
+  key: a key is an extra *high* tick inside the tail, and a transistor can only pull low.
+- More than one evening, more than one unit.
+
+### A problem found, and what was done about it
+
+During that evening the white wire lost contact for some minutes, and the owner pressed a "send" button in
+Home Assistant while it was dead. The transmitter kept the key pending and sent it when the frames returned,
+about a minute later. The firmware in this repository now cancels a key that could not be sent within its own
+length plus 1.5 s. That change was compiled and checked on a PC only; the unit still runs the build without it.
